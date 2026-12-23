@@ -1,0 +1,121 @@
+namespace bloodthark.ast_phase_tests
+
+test "lowering preserves absent and present unchecked entry points" {
+    let tree = bloodthark.parser.parse("def x = 1\nentry f y = x + y")?
+    let ast: bloodthark.ast.Ast<bloodthark.ast.NoInfoNode<str>> = bloodthark.lower_ast.lower(tree, .Program)
+    let entries: Vec<bool> = []
+    for node in ast.nodes {
+        if node.form is .ValBind { entry, .. } { entries.push(entry.is_some()) }
+    }
+    assert entries.len() == 2 && !entries[0] && entries[1]
+}
+
+test "a checked variable has a resolved qualified name and structural type" {
+    let loc = bloodthark.syntax.Span { start: 0, end: 3 }
+    let x = bloodthark.ast.VName { name: "x", tag: 7 }
+    let m = bloodthark.ast.VName { name: "M", tag: 3 }
+    let name = bloodthark.ast.QualName<bloodthark.ast.VName> { quals: [move m], leaf: move x }
+    let ty: bloodthark.ast.TypeBase<bloodthark.ast.Size, bloodthark.ast.NoMode> = .Scalar(.Prim(.I32))
+    let node = bloodthark.ast.InfoNode {
+        form: .Var { name: move name, ty: bloodthark.ast.Info { value: move ty } }, loc
+    }
+    let ast = bloodthark.ast.Ast<bloodthark.ast.InfoNode> {
+        filename: "example.fut", nodes: [move node], root: 0, comments: []
+    }
+    if ast.nodes[ast.root].form is .Var { name, ty } {
+        assert name.quals[0].tag == 3 && name.leaf.tag == 7
+        assert ty.value is .Scalar(.Prim(.I32))
+    } else { assert false }
+}
+
+fn vname(tag: i64) -> bloodthark.ast.VName {
+    bloodthark.ast.VName { name: "n", tag }
+}
+
+test "resolved names can precede type checking" {
+    let tree = bloodthark.parser.parse_named("n", "input.fut", .Expression)?
+    let parsed = bloodthark.lower_ast.lower(tree, .Expression)
+    let node = parsed.nodes[parsed.root]
+    if node.form is .Var { name, ty } {
+        let resolved = bloodthark.ast.NoInfoNode<bloodthark.ast.VName> {
+            loc: node.loc,
+            form: .Var {
+                name: bloodthark.ast.QualName<bloodthark.ast.VName> {
+                    quals: [], leaf: bloodthark.ast.VName { name: name.leaf.clone(), tag: 8 }
+                },
+                ty
+            }
+        }
+        if resolved.form is .Var { name, .. } {
+            assert name.leaf.name == "n" && name.leaf.tag == 8
+        } else { assert false }
+    } else { assert false }
+}
+
+test "module substitutions use unique tags and keep parameter and result maps separate" {
+    let params: Map<bloodthark.ast.VName, bloodthark.ast.VName> = Map.new()
+    params.insert(vname(1), vname(2))
+    let results: Map<bloodthark.ast.VName, bloodthark.ast.VName> = Map.new()
+    results.insert(vname(1), vname(3))
+    let node = bloodthark.ast.InfoNode {
+        loc: bloodthark.syntax.Span { start: 0, end: 3 },
+        form: .ModApply {
+            fn_mod: 0, arg_mod: 1,
+            param_subst: bloodthark.ast.Info { value: move params },
+            result_subst: bloodthark.ast.Info { value: move results }
+        }
+    }
+    if node.form is .ModApply { param_subst, result_subst, .. } {
+        let renamed = bloodthark.ast.VName { name: "renamed", tag: 1 }
+        assert param_subst.value.get(renamed)? == vname(2)
+        assert result_subst.value.get(renamed)? == vname(3)
+        assert !param_subst.value.contains(vname(2))
+    } else { assert false }
+}
+
+test "checked arrows link a structural parameter to a fresh existential result" {
+    let structural = bloodthark.ast.TypeTable<bloodthark.ast.Size, bloodthark.ast.NoMode> { types: [] }
+    let results = bloodthark.ast.TypeTable<bloodthark.ast.Size, bloodthark.ast.Freshness> { types: [] }
+    let param = structural.add(.Scalar(.Prim(.I64)))
+    let result = results.add(.Array {
+        mode: .Fresh, shape: [bloodthark.ast.Size { expr: 5 }], elem: .Prim(.Bool)
+    })
+    let arrow = structural.add(.Scalar(.Arrow {
+        mode: .NoMode, name: .Unnamed, diet: .Observe, param, result_dims: [vname(4)], result
+    }))
+    if structural.lookup(arrow) is .Scalar(.Arrow { param, result, result_dims, .. }) {
+        assert structural.lookup(param) is .Scalar(.Prim(.I64))
+        assert result_dims[0].tag == 4
+        assert results.lookup(result) is .Array { mode: .Fresh, elem: .Prim(.Bool), .. }
+    } else { assert false }
+}
+
+fn app_result(tag: i64) -> bloodthark.ast.AppRes {
+    bloodthark.ast.AppRes { ty: .Scalar(.Prim(.I32)), ext: [vname(tag)] }
+}
+
+test "checked application flattens calls and preserves argument and result sizes" {
+    let nodes: Vec<bloodthark.ast.InfoNode> = []
+    for i in 0..3 {
+        nodes.push(bloodthark.ast.InfoNode {
+            loc: bloodthark.syntax.Span { start: i, end: i+1 },
+            form: .Hole { ty: bloodthark.ast.Info { value: .Scalar(.Prim(.I32)) } }
+        })
+    }
+    let empty: Vec<(Option<bloodthark.ast.VName>, u64)> = []
+    assert bloodthark.ast.mk_apply(mut nodes, 0, empty, app_result(0)) == 0
+    let a: Vec<(Option<bloodthark.ast.VName>, u64)> = [(.Some(vname(1)), 1)]
+    let b: Vec<(Option<bloodthark.ast.VName>, u64)> = [(.None, 2)]
+    let first = bloodthark.ast.mk_apply(mut nodes, 0, a, app_result(2))
+    let second = bloodthark.ast.mk_apply(mut nodes, first, b, app_result(3))
+    assert nodes[second].loc.start == 0 && nodes[second].loc.end == 3
+    if nodes[second].form is .AppExp { app, result } {
+        assert result.value.ext.len() == 2
+        assert result.value.ext[0].tag == 2 && result.value.ext[1].tag == 3
+        if nodes[app].form is .Apply { fn_expr, args } {
+            assert fn_expr == 0 && args.head.1 == 1 && args.tail.len() == 1
+            assert args.head.0.value is .Some(_)
+            assert args.tail[0].1 == 2 && !args.tail[0].0.value.is_some()
+        } else { assert false }
+    } else { assert false }
+}

@@ -1,0 +1,95 @@
+namespace bloodthark.ast
+
+// Language.Futhark.Core: spelling is retained for diagnostics, identity is the tag.
+@derive(Show)
+pub struct VName { pub name: str, pub tag: i64 }
+impl std.Eq for VName {
+    fn eq(a: VName, b: VName) -> bool { a.tag == b.tag }
+}
+impl std.Hash for VName {
+    fn hash(v: VName) -> u64 { std.Hash.hash(v.tag) }
+}
+impl std.Ord for VName {
+    fn cmp(a: VName, b: VName) -> std.Ordering { std.Ord.cmp(a.tag, b.tag) }
+    fn unordered(v: VName) -> bool { false }
+}
+
+// Expanded types from Language.Futhark.Syntax. A Size is an expression in
+// the checked arena. Value types can instead instantiate Dim with i64.
+pub struct Size { pub expr: u64 }
+@derive(Copy, Eq, Show)
+pub enum PrimType { I8, I16, I32, I64, U8, U16, U32, U64, F16, F32, F64, Bool }
+@derive(Copy, Eq, Show)
+pub enum NoMode { NoMode }
+@derive(Copy, Eq, Show)
+pub enum Diet { Observe, Consume }
+@derive(Copy, Eq, Show)
+pub enum Freshness { Nonfresh, Fresh }
+pub enum PName { Named { name: VName }, Unnamed }
+
+// Blood 0.0.19 cannot specialize recursive generic types. Keep only the
+// recursive edges indirect. The mode and dimension parameters on the index
+// prevent e.g. using a consuming parameter as an array element type.
+@derive(Copy)
+pub struct TypeId<Dim, Mode> { index: u64 }
+pub struct TypeTable<Dim, Mode> { pub types: Vec<TypeBase<Dim, Mode>> }
+pub fn TypeTable.add<Dim, Mode>(mut table: TypeTable<Dim, Mode>, move ty: TypeBase<Dim, Mode>) -> TypeId<Dim, Mode> {
+    let index = table.types.len()
+    table.types.push(move ty)
+    TypeId<Dim, Mode> { index }
+}
+pub fn TypeTable.lookup<Dim, Mode>(table: TypeTable<Dim, Mode>, id: TypeId<Dim, Mode>) -> view TypeBase<Dim, Mode> from { table } {
+    table.types[id.index]
+}
+pub struct CheckedAst {
+    pub ast: Ast<InfoNode>,
+    pub structural: TypeTable<Size, NoMode>,
+    pub parameters: TypeTable<Size, Diet>,
+    pub results: TypeTable<Size, Freshness>
+}
+
+pub struct RetTypeBase<Dim, Mode> {
+    pub dims: Vec<VName>,
+    pub ty: TypeBase<Dim, Mode>
+}
+pub enum TypeBase<Dim, Mode> {
+    Scalar { scalar: ScalarTypeBase<Dim, Mode> },
+    Array { mode: Mode, shape: Vec<Dim>, elem: ScalarTypeBase<Dim, NoMode> }
+}
+pub enum ScalarTypeBase<Dim, Mode> {
+    Prim { prim: PrimType },
+    TypeVar { mode: Mode, name: QualName<VName>, args: Vec<TypeArg<Dim>> },
+    Record { fields: Map<str, TypeId<Dim, Mode>> },
+    Sum { variants: Map<str, Vec<TypeId<Dim, Mode>>> },
+    Arrow {
+        mode: Mode, name: PName, diet: Diet,
+        param: TypeId<Dim, NoMode>,
+        result_dims: Vec<VName>, result: TypeId<Dim, Freshness>
+    }
+}
+pub enum TypeArg<Dim> {
+    TypeArgDim { dim: Dim },
+    TypeArgType { ty: TypeId<Dim, NoMode> }
+}
+
+// PatBase f vn t uses ParamType for formal and loop parameters, StructType
+// for let, case and for-in patterns. Both live in the same node vector.
+pub enum PatType {
+    Structural { ty: TypeBase<Size, NoMode> },
+    Parameter { ty: TypeBase<Size, Diet> }
+}
+pub struct AppRes {
+    pub ty: TypeBase<Size, NoMode>,
+    pub ext: Vec<VName>
+}
+pub struct EntryType {
+    pub ty: TypeBase<Size, NoMode>,
+    pub ascribed: Option<u64>
+}
+pub struct EntryParam { pub name: str, pub ty: EntryType }
+pub struct EntryPoint {
+    pub params: Vec<EntryParam>,
+    pub result: EntryType,
+    pub doc: Option<str>
+}
+pub struct ImportName { pub path: str }

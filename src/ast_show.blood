@@ -39,34 +39,37 @@ fn quoted(s: str) -> str {
 }
 fn nm(s: str) -> str { "(Name ${quoted(s)})" }
 fn names_list(ns: [str]) -> str { let xs: Vec<str> = []; for x in ns { xs.push(nm(x)) }; list(xs) }
-fn qual(q: bloodthark.ast.QualName) -> str {
+fn sizes_list(ns: [bloodthark.ast.VName]) -> str {
+    let xs = ["VName ${nm(n.name)} ${n.tag}" for n in ns]
+    list(xs)
+}
+fn qual(q: bloodthark.ast.QualName<str>) -> str {
     "(QualName {qualQuals = ${names_list(q.quals)}, qualLeaf = ${nm(q.leaf)}})"
 }
-fn ln(n: bloodthark.ast.LocatedName) -> str { nm(n.name) }
-fn ident(n: bloodthark.ast.LocatedName) -> str {
+fn ln(n: bloodthark.ast.LocatedName<str>) -> str { nm(n.name) }
+fn ident(n: bloodthark.ast.Ident<str, ()>) -> str {
     "(Ident {identName = ${nm(n.name)}, identType = NoInfo, identSrcLoc = noLoc})"
 }
 fn lift(x: bloodthark.ast.Liftedness) -> str { match x { .Unlifted => "Unlifted", .SizeLifted => "SizeLifted", .Lifted => "Lifted" } }
 fn incl(x: bloodthark.ast.Inclusiveness) -> str { match x { .ToInclusive => "ToInclusive", .UpToExclusive => "UpToExclusive", .DownToExclusive => "DownToExclusive" } }
 fn mn(n: Option<str>) -> str { if n is .Some(x) { "(Just ${nm(x)})" } else { "Nothing" } }
-fn r(a: bloodthark.ast.Ast, n: u64) -> str { par(render(a,n)) }
-fn ls(a: bloodthark.ast.Ast, ns: [u64]) -> str { let xs: Vec<str> = []; for x in ns { xs.push(render(a,x)) }; list(xs) }
-fn opt(a: bloodthark.ast.Ast, n: Option<u64>) -> str { if n is .Some(x) { "(Just ${r(a,x)})" } else { "Nothing" } }
-fn modopt(a: bloodthark.ast.Ast, n: Option<u64>) -> str { if n is .Some(x) { "(Just (${r(a,x)},NoInfo))" } else { "Nothing" } }
-fn nonempty(a: bloodthark.ast.Ast, ns: [u64]) -> str { "(${render(a,ns[0])} :| ${ls(a,ns[1..])})" }
-fn applyargs(a: bloodthark.ast.Ast, ns: [u64]) -> str {
-    let v: Vec<str> = []; for x in ns { v.push("(NoInfo,${render(a,x)})") }
-    "(${v[0]} :| ${list(v[1..])})"
+fn r(a: bloodthark.ast.Ast<bloodthark.ast.NoInfoNode<str>>, n: u64) -> str { par(render(a,n)) }
+fn ls(a: bloodthark.ast.Ast<bloodthark.ast.NoInfoNode<str>>, ns: [u64]) -> str { let xs: Vec<str> = []; for x in ns { xs.push(render(a,x)) }; list(xs) }
+fn opt(a: bloodthark.ast.Ast<bloodthark.ast.NoInfoNode<str>>, n: Option<u64>) -> str { if n is .Some(x) { "(Just ${r(a,x)})" } else { "Nothing" } }
+fn modopt(a: bloodthark.ast.Ast<bloodthark.ast.NoInfoNode<str>>, n: Option<(u64, ())>) -> str { if n is .Some(x) { "(Just (${r(a,x.0)},NoInfo))" } else { "Nothing" } }
+fn applyargs(a: bloodthark.ast.Ast<bloodthark.ast.NoInfoNode<str>>, args: bloodthark.ast.NonEmpty<((), u64)>) -> str {
+    let tail = ["(NoInfo,${render(a,x.1)})" for x in args.tail]
+    "((NoInfo,${render(a,args.head.1)}) :| ${list(tail)})"
 }
 fn float_text(x: f64) -> str {
     let s = "$x"
     if s == "inf" { "Infinity" } else if s == "-inf" { "-Infinity" } else if s == "nan" { "NaN" } else { move s }
 }
-fn primtype(v: bloodthark.syntax.LiteralValue) -> str {
+fn primtype(v: bloodthark.ast.PrimType) -> str {
     match v {
-        .I8(_) => "(Signed Int8)", .I16(_) => "(Signed Int16)", .I32(_) => "(Signed Int32)", .I64(_) => "(Signed Int64)",
-        .U8(_) => "(Unsigned Int8)", .U16(_) => "(Unsigned Int16)", .U32(_) => "(Unsigned Int32)", .U64(_) => "(Unsigned Int64)",
-        .F16(_) => "(FloatType Float16)", .F32(_) => "(FloatType Float32)", .F64(_) => "(FloatType Float64)", .Bool(_) => "Bool", _ => "INVALID"
+        .I8 => "(Signed Int8)", .I16 => "(Signed Int16)", .I32 => "(Signed Int32)", .I64 => "(Signed Int64)",
+        .U8 => "(Unsigned Int8)", .U16 => "(Unsigned Int16)", .U32 => "(Unsigned Int32)", .U64 => "(Unsigned Int64)",
+        .F16 => "(FloatType Float16)", .F32 => "(FloatType Float32)", .F64 => "(FloatType Float64)", .Bool => "Bool"
     }
 }
 @overflow(wrap)
@@ -85,7 +88,7 @@ fn patlit(v: bloodthark.syntax.LiteralValue) -> str {
         .Integer(x) => "(PatLitInt $x)", .Char(x) => "(PatLitInt $x)", .Float(x) => "(PatLitFloat ${float_text(x)})", _ => "(PatLitPrim (${prim(v)}))"
     }
 }
-fn render(a: bloodthark.ast.Ast, n: u64) -> str {
+fn render(a: bloodthark.ast.Ast<bloodthark.ast.NoInfoNode<str>>, n: u64) -> str {
     match a.nodes[n].form {
         .Prog { doc, decs } => "Prog {progDoc = ${opt(a,doc)}, progDecs = ${ls(a,decs)}}",
         .ValDec { bind } => "ValDec ${r(a,bind)}",
@@ -94,26 +97,26 @@ fn render(a: bloodthark.ast.Ast, n: u64) -> str {
         .ModDec { bind } => "ModDec ${r(a,bind)}",
         .OpenDec { modexp } => "OpenDec ${r(a,modexp)} noLoc",
         .LocalDec { dec } => "LocalDec ${r(a,dec)} noLoc",
-        .ImportDec { path } => "ImportDec ${quoted(path)} NoInfo noLoc",
-        .ValBind { entry, name, ret_decl, type_params, params, body, doc, attrs, .. } => "ValBind {valBindEntryPoint = ${if entry { "(Just NoInfo)" } else { "Nothing" }}, valBindName = ${nm(name)}, valBindNameLoc = noLoc, valBindRetDecl = ${opt(a,ret_decl)}, valBindRetType = NoInfo, valBindTypeParams = ${ls(a,type_params)}, valBindParams = ${ls(a,params)}, valBindBody = ${r(a,body)}, valBindDoc = ${opt(a,doc)}, valBindAttrs = ${ls(a,attrs)}, valBindLocation = noLoc}",
-        .TypeBind { name, liftedness, params, type_exp, doc } => "TypeBind {typeAlias = ${nm(name)}, typeLiftedness = ${lift(liftedness)}, typeParams = ${ls(a,params)}, typeExp = ${r(a,type_exp)}, typeElab = NoInfo, typeDoc = ${opt(a,doc)}, typeBindLocation = noLoc}",
+        .ImportDec { path, .. } => "ImportDec ${quoted(path)} NoInfo noLoc",
+        .ValBind { entry, name, ret_decl, type_params, params, body, doc, attrs, .. } => "ValBind {valBindEntryPoint = ${if entry.is_some() { "(Just NoInfo)" } else { "Nothing" }}, valBindName = ${nm(name)}, valBindNameLoc = noLoc, valBindRetDecl = ${opt(a,ret_decl)}, valBindRetType = NoInfo, valBindTypeParams = ${ls(a,type_params)}, valBindParams = ${ls(a,params)}, valBindBody = ${r(a,body)}, valBindDoc = ${opt(a,doc)}, valBindAttrs = ${ls(a,attrs)}, valBindLocation = noLoc}",
+        .TypeBind { name, liftedness, params, type_exp, doc, .. } => "TypeBind {typeAlias = ${nm(name)}, typeLiftedness = ${lift(liftedness)}, typeParams = ${ls(a,params)}, typeExp = ${r(a,type_exp)}, typeElab = NoInfo, typeDoc = ${opt(a,doc)}, typeBindLocation = noLoc}",
         .ModTypeBind { name, type_exp, doc } => "ModTypeBind {modTypeName = ${nm(name)}, modTypeExp = ${r(a,type_exp)}, modTypeDoc = ${opt(a,doc)}, modTypeLoc = noLoc}",
         .ModBind { name, params, type_exp, modexp, doc } => "ModBind {modName = ${nm(name)}, modParams = ${ls(a,params)}, modType = ${modopt(a,type_exp)}, modExp = ${r(a,modexp)}, modDoc = ${opt(a,doc)}, modLocation = noLoc}",
-        .ModParam { name, type_exp } => "ModParam {modParamName = ${nm(name)}, modParamType = ${r(a,type_exp)}, modParamAbs = NoInfo, modParamLocation = noLoc}",
+        .ModParam { name, type_exp, .. } => "ModParam {modParamName = ${nm(name)}, modParamType = ${r(a,type_exp)}, modParamAbs = NoInfo, modParamLocation = noLoc}",
         .ModVar { name } => "ModVar ${qual(name)} noLoc",
         .ModParens { inner } => "ModParens ${r(a,inner)} noLoc",
-        .ModImport { path } => "ModImport ${quoted(path)} NoInfo noLoc",
+        .ModImport { path, .. } => "ModImport ${quoted(path)} NoInfo noLoc",
         .ModDecs { decs } => "ModDecs ${ls(a,decs)} noLoc",
-        .ModApply { fn_mod, arg_mod } => "ModApply ${r(a,fn_mod)} ${r(a,arg_mod)} NoInfo NoInfo noLoc",
-        .ModAscript { modexp, type_exp } => "ModAscript ${r(a,modexp)} ${r(a,type_exp)} NoInfo noLoc",
+        .ModApply { fn_mod, arg_mod, .. } => "ModApply ${r(a,fn_mod)} ${r(a,arg_mod)} NoInfo NoInfo noLoc",
+        .ModAscript { modexp, type_exp, .. } => "ModAscript ${r(a,modexp)} ${r(a,type_exp)} NoInfo noLoc",
         .ModLambda { param, type_exp, body } => "ModLambda ${r(a,param)} ${modopt(a,type_exp)} ${r(a,body)} noLoc",
-        .ModTypeVar { name } => "ModTypeVar ${qual(name)} NoInfo noLoc",
+        .ModTypeVar { name, .. } => "ModTypeVar ${qual(name)} NoInfo noLoc",
         .ModTypeParens { inner } => "ModTypeParens ${r(a,inner)} noLoc",
         .ModTypeSpecs { specs } => "ModTypeSpecs ${ls(a,specs)} noLoc",
         .ModTypeWith { base, refinement } => "ModTypeWith ${r(a,base)} ${r(a,refinement)} noLoc",
         .ModTypeArrow { name, param, result } => "ModTypeArrow ${mn(name)} ${r(a,param)} ${r(a,result)} noLoc",
         .TypeRef { name, params, type_exp } => "TypeRef ${qual(name)} ${ls(a,params)} ${r(a,type_exp)} noLoc",
-        .ValSpec { name, params, type_exp, doc } => "ValSpec {specName = ${nm(name)}, specTypeParams = ${ls(a,params)}, specTypeExp = ${r(a,type_exp)}, specType = NoInfo, specDoc = ${opt(a,doc)}, specLocation = noLoc}",
+        .ValSpec { name, params, type_exp, doc, .. } => "ValSpec {specName = ${nm(name)}, specTypeParams = ${ls(a,params)}, specTypeExp = ${r(a,type_exp)}, specType = NoInfo, specDoc = ${opt(a,doc)}, specLocation = noLoc}",
         .TypeAbbrSpec { bind } => "TypeAbbrSpec ${r(a,bind)}",
         .TypeSpec { name, liftedness, params, doc } => "TypeSpec ${lift(liftedness)} ${nm(name)} ${ls(a,params)} ${opt(a,doc)} noLoc",
         .ModSpec { name, type_exp, doc } => "ModSpec ${nm(name)} ${r(a,type_exp)} ${opt(a,doc)} noLoc",
@@ -140,54 +143,54 @@ fn render(a: bloodthark.ast.Ast, n: u64) -> str {
         .TuplePat { items } => "TuplePat ${ls(a,items)} noLoc",
         .RecordPat { fields } => "RecordPat ${ls(a,fields)} noLoc",
         .PatParens { inner } => "PatParens ${r(a,inner)} noLoc",
-        .Id { name } => "Id ${nm(name)} NoInfo noLoc",
-        .Wildcard => "Wildcard NoInfo noLoc",
+        .Id { name, .. } => "Id ${nm(name)} NoInfo noLoc",
+        .Wildcard { .. } => "Wildcard NoInfo noLoc",
         .PatAscription { pat, type_exp } => "PatAscription ${r(a,pat)} ${r(a,type_exp)} noLoc",
-        .PatLit { value } => "PatLit ${patlit(value)} NoInfo noLoc",
-        .PatConstr { name, args } => "PatConstr ${nm(name)} NoInfo ${ls(a,args)} noLoc",
+        .PatLit { value, .. } => "PatLit ${patlit(value)} NoInfo noLoc",
+        .PatConstr { name, args, .. } => "PatConstr ${nm(name)} NoInfo ${ls(a,args)} noLoc",
         .PatAttr { attr, pat } => "PatAttr ${r(a,attr)} ${r(a,pat)} noLoc",
         .PatField { name, pat } => "(${ln(name)},${r(a,pat)})",
         .Literal { value } => "Literal (${prim(value)}) noLoc",
-        .IntLit { value } => "IntLit ${value} NoInfo noLoc",
-        .FloatLit { value } => "FloatLit ${float_text(value)} NoInfo noLoc",
+        .IntLit { value, .. } => "IntLit ${value} NoInfo noLoc",
+        .FloatLit { value, .. } => "FloatLit ${float_text(value)} NoInfo noLoc",
         .StringLit { bytes } => "StringLit ${bytes_list(bytes)} noLoc",
-        .Hole => "Hole NoInfo noLoc",
-        .Var { name } => "Var ${qual(name)} NoInfo noLoc",
+        .Hole { .. } => "Hole NoInfo noLoc",
+        .Var { name, .. } => "Var ${qual(name)} NoInfo noLoc",
         .Parens { inner } => "Parens ${r(a,inner)} noLoc",
         .QualParens { name, inner, .. } => "QualParens (${qual(name)},noLoc) ${r(a,inner)} noLoc",
         .TupLit { items } => "TupLit ${ls(a,items)} noLoc",
         .RecordLit { fields } => "RecordLit ${ls(a,fields)} noLoc",
-        .ArrayLit { items } => "ArrayLit ${ls(a,items)} NoInfo noLoc",
-        .ArrayVal { values } => "ArrayVal ${prims_list(values)} ${primtype(values[0])} noLoc",
+        .ArrayLit { items, .. } => "ArrayLit ${ls(a,items)} NoInfo noLoc",
+        .ArrayVal { values, elem_type } => "ArrayVal ${prims_list(values)} ${primtype(elem_type)} noLoc",
         .Attr { attr, expr } => "Attr ${r(a,attr)} ${r(a,expr)} noLoc",
-        .Project { name, expr } => "Project ${nm(name)} ${r(a,expr)} NoInfo noLoc",
+        .Project { name, expr, .. } => "Project ${nm(name)} ${r(a,expr)} NoInfo noLoc",
         .Negate { expr } => "Negate ${r(a,expr)} noLoc",
         .Not { expr } => "Not ${r(a,expr)} noLoc",
-        .Assert { cond, body } => "Assert ${r(a,cond)} ${r(a,body)} NoInfo noLoc",
-        .Constr { name, args } => "Constr ${nm(name)} ${ls(a,args)} NoInfo noLoc",
-        .Update { base, steps, value } => "Update ${r(a,base)} ${ls(a,steps)} ${r(a,value)} NoInfo noLoc",
-        .Lambda { params, body, ret_decl } => "Lambda ${ls(a,params)} ${r(a,body)} ${opt(a,ret_decl)} NoInfo noLoc",
-        .OpSection { name } => "OpSection ${qual(name)} NoInfo noLoc",
-        .OpSectionLeft { name, arg } => "OpSectionLeft ${qual(name)} NoInfo ${r(a,arg)} (NoInfo,NoInfo) (NoInfo,NoInfo) noLoc",
-        .OpSectionRight { name, arg } => "OpSectionRight ${qual(name)} NoInfo ${r(a,arg)} (NoInfo,NoInfo) NoInfo noLoc",
-        .UpdateSection { steps } => "UpdateSection ${ls(a,steps)} NoInfo noLoc",
+        .Assert { cond, body, .. } => "Assert ${r(a,cond)} ${r(a,body)} NoInfo noLoc",
+        .Constr { name, args, .. } => "Constr ${nm(name)} ${ls(a,args)} NoInfo noLoc",
+        .Update { base, steps, value, .. } => "Update ${r(a,base)} ${ls(a,steps)} ${r(a,value)} NoInfo noLoc",
+        .Lambda { params, body, ret_decl, .. } => "Lambda ${ls(a,params)} ${r(a,body)} ${opt(a,ret_decl)} NoInfo noLoc",
+        .OpSection { name, .. } => "OpSection ${qual(name)} NoInfo noLoc",
+        .OpSectionLeft { name, arg, .. } => "OpSectionLeft ${qual(name)} NoInfo ${r(a,arg)} (NoInfo,NoInfo) (NoInfo,NoInfo) noLoc",
+        .OpSectionRight { name, arg, .. } => "OpSectionRight ${qual(name)} NoInfo ${r(a,arg)} (NoInfo,NoInfo) NoInfo noLoc",
+        .UpdateSection { steps, .. } => "UpdateSection ${ls(a,steps)} NoInfo noLoc",
         .Ascript { expr, type_exp } => "Ascript ${r(a,expr)} ${r(a,type_exp)} noLoc",
-        .Coerce { expr, type_exp } => "Coerce ${r(a,expr)} ${r(a,type_exp)} NoInfo noLoc",
-        .AppExp { app } => "AppExp ${r(a,app)} NoInfo",
+        .Coerce { expr, type_exp, .. } => "Coerce ${r(a,expr)} ${r(a,type_exp)} NoInfo noLoc",
+        .AppExp { app, .. } => "AppExp ${r(a,app)} NoInfo",
         .Apply { fn_expr, args } => "Apply ${r(a,fn_expr)} ${applyargs(a,args)} noLoc",
         .Range { start, step, end, inclusive } => "Range ${r(a,start)} ${opt(a,step)} (${incl(inclusive)} ${r(a,end)}) noLoc",
         .LetPat { sizes, pat, value, body } => "LetPat ${ls(a,sizes)} ${r(a,pat)} ${r(a,value)} ${r(a,body)} noLoc",
-        .LetFun { name, type_params, params, ret_decl, value, body } => "LetFun (${nm(name.name)},noLoc) (${ls(a,type_params)},${ls(a,params)},${opt(a,ret_decl)},NoInfo,${r(a,value)}) ${r(a,body)} noLoc",
+        .LetFun { name, type_params, params, ret_decl, value, body, .. } => "LetFun (${nm(name.name)},noLoc) (${ls(a,type_params)},${ls(a,params)},${opt(a,ret_decl)},NoInfo,${r(a,value)}) ${r(a,body)} noLoc",
         .If { cond, yes, no } => "If ${r(a,cond)} ${r(a,yes)} ${r(a,no)} noLoc",
-        .Loop { pat, init, form, body } => "Loop [] ${r(a,pat)} ${r(a,init)} ${r(a,form)} ${r(a,body)} noLoc",
-        .BinOp { op, lhs, rhs, .. } => "BinOp (${qual(op)},noLoc) NoInfo (${r(a,lhs)},NoInfo) (${r(a,rhs)},NoInfo) noLoc",
-        .LetWith { name, steps, value, body } => "LetWith ${ident(name)} ${ident(name)} ${ls(a,steps)} ${r(a,value)} ${r(a,body)} noLoc",
+        .Loop { sizes, pat, init, form, body } => "Loop ${sizes_list(sizes)} ${r(a,pat)} ${r(a,init)} ${r(a,form)} ${r(a,body)} noLoc",
+        .BinOp { op, lhs, rhs, .. } => "BinOp (${qual(op)},noLoc) NoInfo (${r(a,lhs.0)},NoInfo) (${r(a,rhs.0)},NoInfo) noLoc",
+        .LetWith { dest, src, steps, value, body } => "LetWith ${ident(dest)} ${ident(src)} ${ls(a,steps)} ${r(a,value)} ${r(a,body)} noLoc",
         .Index { base, dims } => "Index ${r(a,base)} ${ls(a,dims)} noLoc",
-        .Match { expr, cases } => "Match ${r(a,expr)} ${nonempty(a,cases)} noLoc",
+        .Match { expr, cases } => "Match ${r(a,expr)} (${render(a,cases.head)} :| ${ls(a,cases.tail)}) noLoc",
         .CasePat { pat, body } => "CasePat ${r(a,pat)} ${r(a,body)} noLoc",
         .LoopInitExplicit { expr } => "LoopInitExplicit ${r(a,expr)}",
-        .LoopInitImplicit => "LoopInitImplicit NoInfo",
-        .For { name, bound } => "For ${ident(name)} ${r(a,bound)}",
+        .LoopInitImplicit { .. } => "LoopInitImplicit NoInfo",
+        .For { ident: index, bound } => "For ${ident(index)} ${r(a,bound)}",
         .ForIn { pat, items } => "ForIn ${r(a,pat)} ${r(a,items)}",
         .While { cond } => "While ${r(a,cond)}",
         .DimFix { expr } => "DimFix ${r(a,expr)}",
@@ -195,7 +198,7 @@ fn render(a: bloodthark.ast.Ast, n: u64) -> str {
         .UpdateStepSlice { dims } => "UpdateStepSlice ${ls(a,dims)}",
         .UpdateStepField { name } => "UpdateStepField ${nm(name)}",
         .RecordFieldExplicit { name, expr } => "RecordFieldExplicit ${ln(name)} ${r(a,expr)} noLoc",
-        .RecordFieldImplicit { name } => "RecordFieldImplicit ${ln(name)} NoInfo noLoc",
+        .RecordFieldImplicit { name, .. } => "RecordFieldImplicit ${ln(name)} NoInfo noLoc",
         .DocComment { text } => "DocComment ${quoted(text)} noLoc",
         .AttrAtomName { name } => "AttrAtom (AtomName ${nm(name)}) noLoc",
         .AttrAtomVar { name } => "AttrAtom (AtomVar ${nm(name)}) noLoc",
@@ -203,4 +206,4 @@ fn render(a: bloodthark.ast.Ast, n: u64) -> str {
         .AttrComp { name, attrs } => "AttrComp ${nm(name)} ${ls(a,attrs)} noLoc",
     }
 }
-pub fn show(a: bloodthark.ast.Ast) -> str { render(a,a.root) }
+pub fn show(a: bloodthark.ast.Ast<bloodthark.ast.NoInfoNode<str>>) -> str { render(a,a.root) }

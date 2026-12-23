@@ -5,14 +5,19 @@ pub enum Liftedness { Unlifted, SizeLifted, Lifted }
 @derive(Copy, Eq, Show)
 pub enum Inclusiveness { ToInclusive, UpToExclusive, DownToExclusive }
 @derive(Show, Eq)
-pub struct QualName { pub quals: Vec<str>, pub leaf: str }
+pub struct QualName<N> { pub quals: Vec<N>, pub leaf: N }
 @derive(Show)
-pub struct LocatedName { pub name: str, pub loc: bloodthark.syntax.Span }
+pub struct LocatedName<N> { pub name: N, pub loc: bloodthark.syntax.Span }
 
-// Only unchecked source-language syntax belongs here. The Haskell NoInfo
-// fields contain no data; later type checking must fill their counterparts.
-// Arena indices encode recursive fields, not parser token positions.
-pub enum Form {
+pub struct Ident<N, Ty> { pub name: N, pub ty: Ty, pub loc: bloodthark.syntax.Span }
+pub struct Info<T> { pub value: T }
+pub struct NonEmpty<T> { pub head: T, pub tail: Vec<T> }
+
+// Each parameter after N stands for one distinct application of Futhark's
+// annotation constructor f. The two instantiations below choose () (NoInfo)
+// or Info<T> for all of them together. u64 children index the enclosing arena.
+pub enum Form<N, Ty, PatTy, Ret, Elab, Entry, Import, Subst, Names, Text,
+              ResultInfo, Ext, Param, Operand, Init> {
     Prog { doc: Option<u64>, decs: Vec<u64> },
     ValDec { bind: u64 },
     TypeDec { bind: u64 },
@@ -20,114 +25,186 @@ pub enum Form {
     ModDec { bind: u64 },
     OpenDec { modexp: u64 },
     LocalDec { dec: u64 },
-    ImportDec { path: str },
-    ValBind { entry: bool, name: str, name_loc: bloodthark.syntax.Span, ret_decl: Option<u64>, type_params: Vec<u64>, params: Vec<u64>, body: u64, doc: Option<u64>, attrs: Vec<u64> },
-    TypeBind { name: str, liftedness: Liftedness, params: Vec<u64>, type_exp: u64, doc: Option<u64> },
-    ModTypeBind { name: str, type_exp: u64, doc: Option<u64> },
-    ModBind { name: str, params: Vec<u64>, type_exp: Option<u64>, modexp: u64, doc: Option<u64> },
-    ModParam { name: str, type_exp: u64 },
-    ModVar { name: QualName },
+    ImportDec { path: str, import_name: Import },
+    ValBind {
+        entry: Option<Entry>, name: N, name_loc: bloodthark.syntax.Span,
+        ret_decl: Option<u64>, ret_type: Ret, type_params: Vec<u64>, params: Vec<u64>,
+        body: u64, doc: Option<u64>, attrs: Vec<u64>
+    },
+    TypeBind { name: N, liftedness: Liftedness, params: Vec<u64>, type_exp: u64, elab: Elab, doc: Option<u64> },
+    ModTypeBind { name: N, type_exp: u64, doc: Option<u64> },
+    ModBind { name: N, params: Vec<u64>, type_exp: Option<(u64, Subst)>, modexp: u64, doc: Option<u64> },
+    ModParam { name: N, type_exp: u64, abstract_types: Names },
+    ModVar { name: QualName<N> },
     ModParens { inner: u64 },
-    ModImport { path: str },
+    ModImport { path: str, import_name: Import },
     ModDecs { decs: Vec<u64> },
-    ModApply { fn_mod: u64, arg_mod: u64 },
-    ModAscript { modexp: u64, type_exp: u64 },
-    ModLambda { param: u64, type_exp: Option<u64>, body: u64 },
-    ModTypeVar { name: QualName },
+    ModApply { fn_mod: u64, arg_mod: u64, param_subst: Subst, result_subst: Subst },
+    ModAscript { modexp: u64, type_exp: u64, subst: Subst },
+    ModLambda { param: u64, type_exp: Option<(u64, Subst)>, body: u64 },
+    ModTypeVar { name: QualName<N>, subst: Subst },
     ModTypeParens { inner: u64 },
     ModTypeSpecs { specs: Vec<u64> },
     ModTypeWith { base: u64, refinement: u64 },
-    ModTypeArrow { name: Option<str>, param: u64, result: u64 },
-    TypeRef { name: QualName, params: Vec<u64>, type_exp: u64 },
-    ValSpec { name: str, params: Vec<u64>, type_exp: u64, doc: Option<u64> },
+    ModTypeArrow { name: Option<N>, param: u64, result: u64 },
+    TypeRef { name: QualName<N>, params: Vec<u64>, type_exp: u64 },
+    ValSpec { name: N, params: Vec<u64>, type_exp: u64, ty: Ty, doc: Option<u64> },
     TypeAbbrSpec { bind: u64 },
-    TypeSpec { name: str, liftedness: Liftedness, params: Vec<u64>, doc: Option<u64> },
-    ModSpec { name: str, type_exp: u64, doc: Option<u64> },
+    TypeSpec { name: N, liftedness: Liftedness, params: Vec<u64>, doc: Option<u64> },
+    ModSpec { name: N, type_exp: u64, doc: Option<u64> },
     IncludeSpec { type_exp: u64 },
-    TypeParamDim { name: str },
-    TypeParamType { name: str, liftedness: Liftedness },
-    SizeBinder { name: str },
-    TEVar { name: QualName },
+    TypeParamDim { name: N },
+    TypeParamType { name: N, liftedness: Liftedness },
+    SizeBinder { name: N },
+    TEVar { name: QualName<N> },
     TEParens { inner: u64 },
     TETuple { items: Vec<u64> },
     TERecord { fields: Vec<u64> },
     TEArray { size: u64, elem: u64 },
     TEStar { inner: u64 },
     TEApply { base: u64, arg: u64 },
-    TEArrow { name: Option<str>, param: u64, result: u64 },
+    TEArrow { name: Option<N>, param: u64, result: u64 },
     TESum { variants: Vec<u64> },
-    TEDim { names: Vec<str>, body: u64 },
+    TEDim { names: Vec<N>, body: u64 },
     TypeArgExpSize { size: u64 },
     TypeArgExpType { type_exp: u64 },
     SizeExp { expr: u64 },
     SizeExpAny,
-    TypeField { name: LocatedName, type_exp: u64 },
+    TypeField { name: LocatedName<str>, type_exp: u64 },
     SumVariant { name: str, payload: Vec<u64> },
     TuplePat { items: Vec<u64> },
     RecordPat { fields: Vec<u64> },
     PatParens { inner: u64 },
-    Id { name: str },
-    Wildcard,
+    Id { name: N, ty: PatTy },
+    Wildcard { ty: PatTy },
     PatAscription { pat: u64, type_exp: u64 },
-    PatLit { value: bloodthark.syntax.LiteralValue },
-    PatConstr { name: str, args: Vec<u64> },
+    PatLit { value: bloodthark.syntax.LiteralValue, ty: PatTy },
+    PatConstr { name: str, ty: PatTy, args: Vec<u64> },
     PatAttr { attr: u64, pat: u64 },
-    PatField { name: LocatedName, pat: u64 },
+    PatField { name: LocatedName<str>, pat: u64 },
     Literal { value: bloodthark.syntax.LiteralValue },
-    IntLit { value: str },
-    FloatLit { value: f64 },
+    IntLit { value: str, ty: Ty },
+    FloatLit { value: f64, ty: Ty },
     StringLit { bytes: Vec<u8> },
-    Hole,
-    Var { name: QualName },
+    Hole { ty: Ty },
+    Var { name: QualName<N>, ty: Ty },
     Parens { inner: u64 },
-    QualParens { name: QualName, name_loc: bloodthark.syntax.Span, inner: u64 },
+    QualParens { name: QualName<N>, name_loc: bloodthark.syntax.Span, inner: u64 },
     TupLit { items: Vec<u64> },
     RecordLit { fields: Vec<u64> },
-    ArrayLit { items: Vec<u64> },
-    ArrayVal { values: Vec<bloodthark.syntax.LiteralValue> },
+    ArrayLit { items: Vec<u64>, row_type: Ty },
+    ArrayVal { values: Vec<bloodthark.syntax.LiteralValue>, elem_type: PrimType },
     Attr { attr: u64, expr: u64 },
-    Project { name: str, expr: u64 },
+    Project { name: str, expr: u64, ty: Ty },
     Negate { expr: u64 },
     Not { expr: u64 },
-    Assert { cond: u64, body: u64 },
-    Constr { name: str, args: Vec<u64> },
-    Update { base: u64, steps: Vec<u64>, value: u64 },
-    Lambda { params: Vec<u64>, body: u64, ret_decl: Option<u64> },
-    OpSection { name: QualName },
-    OpSectionLeft { name: QualName, arg: u64 },
-    OpSectionRight { name: QualName, arg: u64 },
-    UpdateSection { steps: Vec<u64> },
+    Assert { cond: u64, body: u64, message: Text },
+    Constr { name: str, args: Vec<u64>, ty: Ty },
+    Update { base: u64, steps: Vec<u64>, value: u64, ty: Ty },
+    Lambda { params: Vec<u64>, body: u64, ret_decl: Option<u64>, ret_type: Ret },
+    OpSection { name: QualName<N>, ty: Ty },
+    OpSectionLeft { name: QualName<N>, op_type: Ty, arg: u64, left: Operand, right: Param, result: Ret, ext: Names },
+    OpSectionRight { name: QualName<N>, op_type: Ty, arg: u64, left: Param, right: Operand, result: Ret },
+    UpdateSection { steps: Vec<u64>, ty: Ty },
     Ascript { expr: u64, type_exp: u64 },
-    Coerce { expr: u64, type_exp: u64 },
-    AppExp { app: u64 },
-    Apply { fn_expr: u64, args: Vec<u64> },
+    Coerce { expr: u64, type_exp: u64, ty: Ty },
+    AppExp { app: u64, result: ResultInfo },
+    Apply { fn_expr: u64, args: NonEmpty<(Ext, u64)> },
     Range { start: u64, step: Option<u64>, end: u64, inclusive: Inclusiveness },
     LetPat { sizes: Vec<u64>, pat: u64, value: u64, body: u64 },
-    LetFun { name: LocatedName, type_params: Vec<u64>, params: Vec<u64>, ret_decl: Option<u64>, value: u64, body: u64 },
+    LetFun {
+        name: LocatedName<N>, type_params: Vec<u64>, params: Vec<u64>,
+        ret_decl: Option<u64>, ret_type: Ret, value: u64, body: u64
+    },
     If { cond: u64, yes: u64, no: u64 },
-    Loop { pat: u64, init: u64, form: u64, body: u64 },
-    BinOp { op: QualName, op_loc: bloodthark.syntax.Span, lhs: u64, rhs: u64 },
-    LetWith { name: LocatedName, steps: Vec<u64>, value: u64, body: u64 },
+    Loop { sizes: Vec<VName>, pat: u64, init: u64, form: u64, body: u64 },
+    BinOp { op: QualName<N>, op_loc: bloodthark.syntax.Span, op_type: Ty, lhs: (u64, Ext), rhs: (u64, Ext) },
+    LetWith { dest: Ident<N, Ty>, src: Ident<N, Ty>, steps: Vec<u64>, value: u64, body: u64 },
     Index { base: u64, dims: Vec<u64> },
-    Match { expr: u64, cases: Vec<u64> },
+    Match { expr: u64, cases: NonEmpty<u64> },
     CasePat { pat: u64, body: u64 },
     LoopInitExplicit { expr: u64 },
-    LoopInitImplicit,
-    For { name: LocatedName, bound: u64 },
+    LoopInitImplicit { expr: Init },
+    For { ident: Ident<N, Ty>, bound: u64 },
     ForIn { pat: u64, items: u64 },
     While { cond: u64 },
     DimFix { expr: u64 },
     DimSlice { start: Option<u64>, end: Option<u64>, stride: Option<u64> },
     UpdateStepSlice { dims: Vec<u64> },
     UpdateStepField { name: str },
-    RecordFieldExplicit { name: LocatedName, expr: u64 },
-    RecordFieldImplicit { name: LocatedName },
+    RecordFieldExplicit { name: LocatedName<str>, expr: u64 },
+    RecordFieldImplicit { name: LocatedName<N>, ty: Ty },
     DocComment { text: str },
     AttrAtomName { name: str },
-    AttrAtomVar { name: str },
+    AttrAtomVar { name: N },
     AttrAtomInt { value: str },
     AttrComp { name: str, attrs: Vec<u64> },
 }
 
-pub struct AstNode { pub form: Form, pub loc: bloodthark.syntax.Span }
-pub struct Ast { pub filename: str, pub nodes: Vec<AstNode>, pub root: u64, pub comments: Vec<bloodthark.syntax.Comment> }
+// NoInfoNode<str> is the parsed form. Name resolution can independently
+// produce NoInfoNode<VName> before any types are available.
+pub struct NoInfoNode<N> {
+    pub loc: bloodthark.syntax.Span,
+    pub form: Form<N, (), (), (), (), (), (), (), (), (), (), (), (), (), ()>
+}
+pub struct InfoNode {
+    pub loc: bloodthark.syntax.Span,
+    pub form: Form<
+        VName,
+        Info<TypeBase<Size, NoMode>>,
+        Info<PatType>,
+        Info<RetTypeBase<Size, Freshness>>,
+        Info<RetTypeBase<Size, NoMode>>,
+        Info<EntryPoint>,
+        Info<ImportName>,
+        Info<Map<VName, VName>>,
+        Info<Vec<VName>>,
+        Info<str>,
+        Info<AppRes>,
+        Info<Option<VName>>,
+        Info<(PName, TypeBase<Size, Diet>)>,
+        Info<(PName, TypeBase<Size, Diet>, Option<VName>)>,
+        Info<u64>
+    >
+}
+
+pub struct Ast<Node> {
+    pub filename: str,
+    pub nodes: Vec<Node>,
+    pub root: u64,
+    pub comments: Vec<bloodthark.syntax.Comment>
+}
+
+// Language.Futhark.Syntax.mkApply. Extend an existing application without
+// mutating a node that may still be referenced by another expression.
+pub fn mk_apply(mut nodes: Vec<InfoNode>, f: u64, args: [(Option<VName>, u64)], move result: AppRes) -> u64 {
+    if args.is_empty() { return f }
+    let first = nodes[f].loc
+    let last = nodes[args[args.len()-1].1].loc
+    let loc = bloodthark.syntax.Span {
+        start: first.start, start_line: first.start_line, start_column: first.start_column,
+        end: last.end, end_line: last.end_line, end_column: last.end_column
+    }
+    let func = f
+    let start: u64 = 1
+    let all = NonEmpty<(Info<Option<VName>>, u64)> {
+        head: (Info { value: args[0].0.clone() }, args[0].1), tail: []
+    }
+    if nodes[f].form is .AppExp { app, result: prev } {
+        if nodes[app].form is .Apply { fn_expr, args: prefix } {
+            func = fn_expr
+            all = prefix.clone()
+            start = 0
+            let ext = prev.value.ext.clone()
+            ext.append_move(move result.ext)
+            result.ext = move ext
+        }
+    }
+    for arg in args[start..] {
+        all.tail.push((Info { value: arg.0.clone() }, arg.1))
+    }
+    let app = nodes.len()
+    nodes.push(InfoNode { loc, form: .Apply { fn_expr: func, args: move all } })
+    nodes.push(InfoNode { loc, form: .AppExp { app, result: Info { value: move result } } })
+    app + 1
+}

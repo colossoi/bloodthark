@@ -1,10 +1,10 @@
 namespace bloodthark.lower_ast
 
-struct Builder { nodes: Vec<bloodthark.ast.AstNode> }
+struct Builder { nodes: Vec<bloodthark.ast.NoInfoNode<str>> }
 
-fn put(mut b: Builder, loc: bloodthark.syntax.Span, move form: bloodthark.ast.Form) -> u64 {
+fn put(mut b: Builder, loc: bloodthark.syntax.Span, move form: bloodthark.ast.Form<str, (), (), (), (), (), (), (), (), (), (), (), (), (), ()>) -> u64 {
     let id = b.nodes.len()
-    b.nodes.push(bloodthark.ast.AstNode { loc, form: move form })
+    b.nodes.push(bloodthark.ast.NoInfoNode<str> { loc, form: move form })
     id
 }
 fn loc(t: bloodthark.syntax.Tree, n: u64) -> bloodthark.syntax.Span { t.nodes[n].span }
@@ -13,7 +13,7 @@ fn tok(t: bloodthark.syntax.Tree, n: u64) -> str { t.tokens[t.nodes[n].first_tok
 fn last_tok(t: bloodthark.syntax.Tree, n: u64) -> str { t.tokens[t.nodes[n].end_token-1].text.clone() }
 fn child(t: bloodthark.syntax.Tree, n: u64, i: u64) -> u64 { t.nodes[n].children[i] }
 fn count(t: bloodthark.syntax.Tree, n: u64) -> u64 { t.nodes[n].children.len() }
-fn qname(t: bloodthark.syntax.Tree, n: u64) -> bloodthark.ast.QualName {
+fn qname(t: bloodthark.syntax.Tree, n: u64) -> bloodthark.ast.QualName<str> {
     let start = t.nodes[n].first_token
     let end = t.nodes[n].end_token
     let parts: Vec<str> = []
@@ -28,8 +28,11 @@ fn qname(t: bloodthark.syntax.Tree, n: u64) -> bloodthark.ast.QualName {
     bloodthark.ast.QualName { leaf: move leaf, quals: move parts }
 }
 fn name(t: bloodthark.syntax.Tree, n: u64) -> str { qname(t,n).leaf }
-fn located(t: bloodthark.syntax.Tree, n: u64) -> bloodthark.ast.LocatedName {
+fn located(t: bloodthark.syntax.Tree, n: u64) -> bloodthark.ast.LocatedName<str> {
     bloodthark.ast.LocatedName { name: name(t,n), loc: loc(t,n) }
+}
+fn ident(t: bloodthark.syntax.Tree, n: u64) -> bloodthark.ast.Ident<str, ()> {
+    bloodthark.ast.Ident { name: name(t,n), ty: (), loc: loc(t,n) }
 }
 fn lifted(s: str) -> bloodthark.ast.Liftedness {
     if s == "~" || s == "'~" { .SizeLifted } else if s == "^" || s == "'^" { .Lifted } else { .Unlifted }
@@ -73,7 +76,7 @@ fn attr(t: bloodthark.syntax.Tree, mut b: Builder, n: u64) -> u64 {
     if tok(t,n) == "#[" { return attr(t,mut b,child(t,n,0)) }
     let nm = name(t,child(t,n,0))
     let i = t.nodes[n].first_token
-    let a: bloodthark.ast.Form = if tok(t,n) == "$" { .AttrAtomVar { name: move nm } }
+    put(mut b,loc(t,n),if tok(t,n) == "$" { .AttrAtomVar { name: move nm } }
     else if t.tokens[i].kind == .Number {
         let v = literal(t,n)
         let s = if v is .Integer(x) { x.clone() } else { nm.clone() }
@@ -82,8 +85,7 @@ fn attr(t: bloodthark.syntax.Tree, mut b: Builder, n: u64) -> u64 {
         let args: Vec<u64> = []
         for j in 1..count(t,n) { args.push(attr(t,mut b,child(t,n,j))) }
         .AttrComp { name: move nm, attrs: move args }
-    } else { .AttrAtomName { name: move nm } }
-    put(mut b,loc(t,n),move a)
+    } else { .AttrAtomName { name: move nm } })
 }
 fn literal(t: bloodthark.syntax.Tree,n: u64) -> bloodthark.syntax.LiteralValue {
     let st = t.nodes[n].first_token
@@ -101,10 +103,12 @@ fn negate(v: bloodthark.syntax.LiteralValue) -> bloodthark.syntax.LiteralValue {
         _ => v.clone()
     }
 }
-fn prim_type(v: bloodthark.syntax.LiteralValue) -> u64 {
+fn prim_type(v: bloodthark.syntax.LiteralValue) -> Option<bloodthark.ast.PrimType> {
     match v {
-        .I8(_) => 1, .I16(_) => 2, .I32(_) => 3, .I64(_) => 4, .U8(_) => 5, .U16(_) => 6, .U32(_) => 7, .U64(_) => 8,
-        .F16(_) => 9, .F32(_) => 10, .F64(_) => 11, .Bool(_) => 12, _ => 0
+        .I8(_) => .Some(.I8), .I16(_) => .Some(.I16), .I32(_) => .Some(.I32), .I64(_) => .Some(.I64),
+        .U8(_) => .Some(.U8), .U16(_) => .Some(.U16), .U32(_) => .Some(.U32), .U64(_) => .Some(.U64),
+        .F16(_) => .Some(.F16), .F32(_) => .Some(.F32), .F64(_) => .Some(.F64), .Bool(_) => .Some(.Bool),
+        _ => .None
     }
 }
 fn size_exp(t: bloodthark.syntax.Tree, mut b: Builder, n: u64) -> u64 {
@@ -113,7 +117,7 @@ fn size_exp(t: bloodthark.syntax.Tree, mut b: Builder, n: u64) -> u64 {
 }
 fn type_exp(t: bloodthark.syntax.Tree, mut b: Builder, n: u64) -> u64 {
     let ks = t.nodes[n].children
-    let f: bloodthark.ast.Form = match tag(t,n) {
+    put(mut b,loc(t,n),match tag(t,n) {
         .TypeName => .TEVar { name: qname(t,n) },
         .TypeGroup => .TEParens { inner: type_exp(t,mut b,ks[0]) },
         .TypeTuple => .TETuple { items: [type_exp(t,mut b,x) for x in ks] },
@@ -157,16 +161,15 @@ fn type_exp(t: bloodthark.syntax.Tree, mut b: Builder, n: u64) -> u64 {
         },
         .TypeExistential => .TEDim { names: [name(t,child(t,x,0)) for x in ks[..ks.len()-1]], body: type_exp(t,mut b,ks[ks.len()-1]) },
         _ => .TEVar { name: qname(t,n) }
-    }
-    put(mut b,loc(t,n),move f)
+    })
 }
 fn pat(t: bloodthark.syntax.Tree, mut b: Builder, n: u64) -> u64 {
     let ks = t.nodes[n].children
-    let f: bloodthark.ast.Form = match tag(t,n) {
-        .PatternName => .Id { name: if ks.is_empty() { name(t,n) } else { name(t,ks[0]) } },
-        .PatternWildcard => .Wildcard,
-        .PatternLiteral => .PatLit { value: literal(t,n) },
-        .PatternConstructor => .PatConstr { name: tok(t,n)[1..].clone(), args: if ks.is_empty() { [] } else { [pat(t,mut b,x) for x in ks[1..]] } },
+    put(mut b,loc(t,n),match tag(t,n) {
+        .PatternName => .Id { ty: (), name: if ks.is_empty() { name(t,n) } else { name(t,ks[0]) } },
+        .PatternWildcard => .Wildcard { ty: () },
+        .PatternLiteral => .PatLit { ty: (), value: literal(t,n) },
+        .PatternConstructor => .PatConstr { ty: (), name: tok(t,n)[1..].clone(), args: if ks.is_empty() { [] } else { [pat(t,mut b,x) for x in ks[1..]] } },
         .PatternTuple => .TuplePat { items: [pat(t,mut b,x) for x in ks] },
         .PatternGroup => .PatParens { inner: pat(t,mut b,ks[0]) },
         .PatternAscription => .PatAscription { pat: pat(t,mut b,ks[0]), type_exp: type_exp(t,mut b,ks[1]) },
@@ -176,9 +179,9 @@ fn pat(t: bloodthark.syntax.Tree, mut b: Builder, n: u64) -> u64 {
             for x in ks {
                 let nm = located(t,child(t,x,0))
                 let p = if count(t,x) == 1 {
-                    put(mut b,nm.loc,.Id { name: nm.name.clone() })
+                    put(mut b,nm.loc,.Id { ty: (), name: nm.name.clone() })
                 } else if is_type(t,child(t,x,1)) {
-                    let v = put(mut b,nm.loc,.Id { name: nm.name.clone() })
+                    let v = put(mut b,nm.loc,.Id { ty: (), name: nm.name.clone() })
                     let ty = type_exp(t,mut b,child(t,x,1))
                     put(mut b,loc(t,x),.PatAscription { pat: v, type_exp: ty })
                 } else { pat(t,mut b,child(t,x,1)) }
@@ -186,9 +189,8 @@ fn pat(t: bloodthark.syntax.Tree, mut b: Builder, n: u64) -> u64 {
             }
             .RecordPat { fields: move fs }
         },
-        _ => .Id { name: name(t,n) }
-    }
-    put(mut b,loc(t,n),move f)
+        _ => .Id { ty: (), name: name(t,n) }
+    })
 }
 fn maybe_exp(t: bloodthark.syntax.Tree, mut b: Builder, n: u64) -> Option<u64> {
     if tag(t,n) == .Missing { .None } else { .Some(exp(t,mut b,n)) }
@@ -211,100 +213,102 @@ fn dims(t: bloodthark.syntax.Tree, mut b: Builder, n: u64) -> Vec<u64> {
 fn steps(t: bloodthark.syntax.Tree, mut b: Builder, n: u64) -> Vec<u64> {
     let v: Vec<u64> = []
     for x in t.nodes[n].children {
-        let f: bloodthark.ast.Form = if tag(t,x) == .Index { .UpdateStepSlice { dims: dims(t,mut b,x) } } else { .UpdateStepField { name: name(t,x) } }
-        v.push(put(mut b,loc(t,x),move f))
+        v.push(put(mut b,loc(t,x),if tag(t,x) == .Index { .UpdateStepSlice { dims: dims(t,mut b,x) } } else { .UpdateStepField { name: name(t,x) } }))
     }
     move v
 }
-fn app(t: bloodthark.syntax.Tree, mut b: Builder, n: u64, move f: bloodthark.ast.Form) -> u64 {
-    let a = put(mut b,loc(t,n),move f)
-    put(mut b,loc(t,n),.AppExp { app: a })
+fn app(move f: bloodthark.ast.Form<str, (), (), (), (), (), (), (), (), (), (), (), (), (), ()>, loc: bloodthark.syntax.Span, mut b: Builder) -> u64 {
+    let a = put(mut b,loc,move f)
+    put(mut b,loc,.AppExp { result: (), app: a })
 }
 fn exp(t: bloodthark.syntax.Tree, mut b: Builder, n: u64) -> u64 {
     let ks = t.nodes[n].children
-    let f: bloodthark.ast.Form = match tag(t,n) {
+    put(mut b,loc(t,n),match tag(t,n) {
         .Literal => {
             let v = literal(t,n)
             match v {
-                .Integer(x) => .IntLit { value: x.clone() },
-                .Char(x) => .IntLit { value: "$x" },
-                .Float(x) => .FloatLit { value: x },
+                .Integer(x) => .IntLit { ty: (), value: x.clone() },
+                .Char(x) => .IntLit { ty: (), value: "$x" },
+                .Float(x) => .FloatLit { ty: (), value: x },
                 .Text(x) => .StringLit { bytes: std.bytes.of_str(x) },
                 _ => .Literal { value: move v }
             }
         },
-        .Variable => .Var { name: qname(t,n) },
-        .Hole => .Hole,
-        .Constructor => .Constr { name: tok(t,n)[1..].clone(), args: [exp(t,mut b,x) for x in ks] },
+        .Variable => .Var { ty: (), name: qname(t,n) },
+        .Hole => .Hole { ty: () },
+        .Constructor => .Constr { ty: (), name: tok(t,n)[1..].clone(), args: [exp(t,mut b,x) for x in ks] },
         .Group => .Parens { inner: exp(t,mut b,ks[0]) },
         .Tuple => .TupLit { items: [exp(t,mut b,x) for x in ks] },
         .Record => {
             let fields: Vec<u64> = []
             for x in ks {
                 let nm = located(t,child(t,x,0))
-                let ff: bloodthark.ast.Form = if count(t,x) == 1 { .RecordFieldImplicit { name: move nm } } else { .RecordFieldExplicit { name: move nm, expr: exp(t,mut b,child(t,x,1)) } }
-                fields.push(put(mut b,loc(t,x),move ff))
+                fields.push(put(mut b,loc(t,x),if count(t,x) == 1 { .RecordFieldImplicit { ty: (), name: move nm } } else { .RecordFieldExplicit { name: move nm, expr: exp(t,mut b,child(t,x,1)) } }))
             }
             .RecordLit { fields: move fields }
         },
         .Array => {
-            let all_prim = !ks.is_empty()
-            let pt: u64 = 0
+            let pt: Option<bloodthark.ast.PrimType> = .None
             let vals: Vec<bloodthark.syntax.LiteralValue> = []
             for x in ks {
-                if tag(t,x) != .Literal { all_prim = false; break }
+                if tag(t,x) != .Literal { pt = .None; break }
                 let v = literal(t,x)
                 let tp = prim_type(v)
-                if tp == 0 || (pt != 0 && pt != tp) { all_prim = false; break }
+                if !tp.is_some() || (pt.is_some() && pt != tp) { pt = .None; break }
                 pt = tp
                 vals.push(move v)
             }
-            if all_prim { .ArrayVal { values: move vals } } else { .ArrayLit { items: [exp(t,mut b,x) for x in ks] } }
+            if pt is .Some(elem_type) { .ArrayVal { elem_type, values: move vals } } else { .ArrayLit { row_type: (), items: [exp(t,mut b,x) for x in ks] } }
         },
         .Apply => {
             let func = exp(t,mut b,ks[0])
-            let form: bloodthark.ast.Form = .Apply { fn_expr: func, args: [exp(t,mut b,x) for x in ks[1..]] }; return app(t,mut b,n,move form)
+            // parser.apply has already flattened the left spine.
+            let args = bloodthark.ast.NonEmpty<((), u64)> {
+                head: ((), exp(t,mut b,ks[1])),
+                tail: [((), exp(t,mut b,x)) for x in ks[2..]]
+            }
+            return app(.Apply { fn_expr: func, args: move args },loc(t,n),mut b)
         },
         .Binary => {
             let a = exp(t,mut b,ks[0])
             let c = exp(t,mut b,ks[2])
-            let form: bloodthark.ast.Form = .BinOp { op: qname(t,ks[1]), op_loc: loc(t,ks[1]), lhs: a, rhs: c }; return app(t,mut b,n,move form)
+            return app(.BinOp { op_type: (), op: qname(t,ks[1]), op_loc: loc(t,ks[1]), lhs: (a, ()), rhs: (c, ()) },loc(t,n),mut b)
         },
         .Unary => if tok(t,ks[0]) == "-" { .Negate { expr: exp(t,mut b,ks[1]) } } else { .Not { expr: exp(t,mut b,ks[1]) } },
-        .Projection => .Project { name: name(t,ks[1]), expr: exp(t,mut b,ks[0]) },
+        .Projection => .Project { ty: (), name: name(t,ks[1]), expr: exp(t,mut b,ks[0]) },
         .QualifiedOpen => .QualParens { name: qname(t,ks[0]), name_loc: loc(t,ks[0]), inner: exp(t,mut b,ks[1]) },
         .Attribute => .Attr { attr: attr(t,mut b,ks[0]), expr: exp(t,mut b,ks[1]) },
-        .Assert => .Assert { cond: exp(t,mut b,ks[0]), body: exp(t,mut b,ks[1]) },
+        .Assert => .Assert { message: (), cond: exp(t,mut b,ks[0]), body: exp(t,mut b,ks[1]) },
         .Ascription => .Ascript { expr: exp(t,mut b,ks[0]), type_exp: type_exp(t,mut b,ks[1]) },
-        .Coercion => .Coerce { expr: exp(t,mut b,ks[0]), type_exp: type_exp(t,mut b,ks[1]) },
+        .Coercion => .Coerce { ty: (), expr: exp(t,mut b,ks[0]), type_exp: type_exp(t,mut b,ks[1]) },
         .Section => {
-            if tag(t,ks[0]) == .UpdatePath { .UpdateSection { steps: steps(t,mut b,ks[0]) } }
-            else if ks.len() == 1 { .OpSection { name: qname(t,ks[0]) } }
-            else if tag(t,ks[0]) == .Operator { .OpSectionRight { name: qname(t,ks[0]), arg: exp(t,mut b,ks[1]) } }
-            else { .OpSectionLeft { name: qname(t,ks[1]), arg: exp(t,mut b,ks[0]) } }
+            if tag(t,ks[0]) == .UpdatePath { .UpdateSection { ty: (), steps: steps(t,mut b,ks[0]) } }
+            else if ks.len() == 1 { .OpSection { ty: (), name: qname(t,ks[0]) } }
+            else if tag(t,ks[0]) == .Operator { .OpSectionRight { op_type: (), left: (), right: (), result: (), name: qname(t,ks[0]), arg: exp(t,mut b,ks[1]) } }
+            else { .OpSectionLeft { op_type: (), left: (), right: (), result: (), ext: (), name: qname(t,ks[1]), arg: exp(t,mut b,ks[0]) } }
         },
-        .Index => { let form: bloodthark.ast.Form = .Index { base: exp(t,mut b,ks[0]), dims: dims(t,mut b,ks[1]) }; return app(t,mut b,n,move form) },
+        .Index => { return app(.Index { base: exp(t,mut b,ks[0]), dims: dims(t,mut b,ks[1]) },loc(t,n),mut b) },
         .Range => {
             let incl: bloodthark.ast.Inclusiveness = match tok(t,ks[ks.len()-2]) { "..." => .ToInclusive, "..<" => .UpToExclusive, _ => .DownToExclusive }
             let a = exp(t,mut b,ks[0])
             let step: Option<u64> = if ks.len() == 4 { .Some(exp(t,mut b,ks[1])) } else { .None }
             let z = exp(t,mut b,ks[ks.len()-1])
-            let form: bloodthark.ast.Form = .Range { start: a, step, end: z, inclusive: incl }; return app(t,mut b,n,move form)
+            return app(.Range { start: a, step, end: z, inclusive: incl },loc(t,n),mut b)
         },
-        .Update => .Update { base: exp(t,mut b,ks[0]), steps: steps(t,mut b,ks[1]), value: exp(t,mut b,ks[2]) },
+        .Update => .Update { ty: (), base: exp(t,mut b,ks[0]), steps: steps(t,mut b,ks[1]), value: exp(t,mut b,ks[2]) },
         .Lambda => {
             let params: Vec<u64> = []
             let ret: Option<u64> = .None
             for x in ks[..ks.len()-1] {
                 if is_type(t,x) { ret = .Some(type_exp(t,mut b,x)) } else { params.push(pat(t,mut b,x)) }
             }
-            .Lambda { params: move params, ret_decl: ret, body: exp(t,mut b,ks[ks.len()-1]) }
+            .Lambda { ret_type: (), params: move params, ret_decl: ret, body: exp(t,mut b,ks[ks.len()-1]) }
         },
-        .If => { let form: bloodthark.ast.Form = .If { cond: exp(t,mut b,ks[0]), yes: exp(t,mut b,ks[1]), no: exp(t,mut b,ks[2]) }; return app(t,mut b,n,move form) },
+        .If => { return app(.If { cond: exp(t,mut b,ks[0]), yes: exp(t,mut b,ks[1]), no: exp(t,mut b,ks[2]) },loc(t,n),mut b) },
         .Let => {
             let sizes: Vec<u64> = []
             for x in ks[..ks.len()-3] { sizes.push(put(mut b,loc(t,x),.SizeBinder { name: name(t,child(t,x,0)) })) }
-            let form: bloodthark.ast.Form = .LetPat { sizes: move sizes, pat: pat(t,mut b,ks[ks.len()-3]), value: exp(t,mut b,ks[ks.len()-2]), body: exp(t,mut b,ks[ks.len()-1]) }; return app(t,mut b,n,move form)
+            return app(.LetPat { sizes: move sizes, pat: pat(t,mut b,ks[ks.len()-3]), value: exp(t,mut b,ks[ks.len()-2]), body: exp(t,mut b,ks[ks.len()-1]) },loc(t,n),mut b)
         },
         .LetFunction => {
             let tp: Vec<u64> = []
@@ -315,51 +319,55 @@ fn exp(t: bloodthark.syntax.Tree, mut b: Builder, n: u64) -> u64 {
                 else if is_type(t,x) { ret = .Some(type_exp(t,mut b,x)) }
                 else { ps.push(pat(t,mut b,x)) }
             }
-            let form: bloodthark.ast.Form = .LetFun { name: located(t,ks[0]), type_params: move tp, params: move ps, ret_decl: ret, value: exp(t,mut b,ks[ks.len()-2]), body: exp(t,mut b,ks[ks.len()-1]) }; return app(t,mut b,n,move form)
+            return app(.LetFun { ret_type: (), name: located(t,ks[0]), type_params: move tp, params: move ps, ret_decl: ret, value: exp(t,mut b,ks[ks.len()-2]), body: exp(t,mut b,ks[ks.len()-1]) },loc(t,n),mut b)
         },
         .LetUpdate => {
-            let form: bloodthark.ast.Form = .LetWith { name: located(t,ks[0]), steps: steps(t,mut b,ks[1]), value: exp(t,mut b,ks[2]), body: exp(t,mut b,ks[3]) }; return app(t,mut b,n,move form)
+            return app(.LetWith { dest: ident(t,ks[0]), src: ident(t,ks[0]), steps: steps(t,mut b,ks[1]), value: exp(t,mut b,ks[2]), body: exp(t,mut b,ks[3]) },loc(t,n),mut b)
         },
         .Loop => {
             let p = pat(t,mut b,ks[0])
-            let init = if tag(t,ks[1]) == .Missing { put(mut b,loc(t,ks[1]),.LoopInitImplicit) }
+            let init = if tag(t,ks[1]) == .Missing { put(mut b,loc(t,ks[1]),.LoopInitImplicit { expr: () }) }
             else { put(mut b,loc(t,ks[1]),.LoopInitExplicit { expr: exp(t,mut b,ks[1]) }) }
             let x = ks[2]
-            let g: bloodthark.ast.Form = match tag(t,x) {
-                .For => .For { name: located(t,child(t,x,0)), bound: exp(t,mut b,child(t,x,1)) },
+            let form = put(mut b,loc(t,x),match tag(t,x) {
+                .For => .For { ident: ident(t,child(t,x,0)), bound: exp(t,mut b,child(t,x,1)) },
                 .ForIn => .ForIn { pat: pat(t,mut b,child(t,x,0)), items: exp(t,mut b,child(t,x,1)) },
                 _ => .While { cond: exp(t,mut b,child(t,x,0)) }
-            }
-            let form = put(mut b,loc(t,x),move g)
+            })
             let body = exp(t,mut b,ks[3])
-            let form: bloodthark.ast.Form = .Loop { pat: p, init, form, body }; return app(t,mut b,n,move form)
+            return app(.Loop { sizes: [], pat: p, init, form, body },loc(t,n),mut b)
         },
         .Match => {
             let e = exp(t,mut b,ks[0])
-            let cases: Vec<u64> = []
-            for x in ks[1..] {
-                cases.push(put(mut b,loc(t,x),.CasePat { pat: pat(t,mut b,child(t,x,0)), body: exp(t,mut b,child(t,x,1)) }))
+            let cases = bloodthark.ast.NonEmpty<u64> {
+                head: case_pat(t,mut b,ks[1]),
+                tail: [case_pat(t,mut b,x) for x in ks[2..]]
             }
-            let form: bloodthark.ast.Form = .Match { expr: e, cases: move cases }; return app(t,mut b,n,move form)
+            return app(.Match { expr: e, cases: move cases },loc(t,n),mut b)
         },
-        _ => .Hole
-    }
-    put(mut b,loc(t,n),move f)
+        _ => .Hole { ty: () }
+    })
+}
+
+fn case_pat(t: bloodthark.syntax.Tree, mut b: Builder, n: u64) -> u64 {
+    put(mut b,loc(t,n),.CasePat {
+        pat: pat(t,mut b,child(t,n,0)),
+        body: exp(t,mut b,child(t,n,1))
+    })
 }
 
 fn typename_bind(t: bloodthark.syntax.Tree, mut b: Builder, n: u64, doc_id: Option<u64>) -> u64 {
     let ks = t.nodes[n].children
     let ps = [type_param(t,mut b,x) for x in ks[1..ks.len()-1]]
-    let f: bloodthark.ast.Form = .TypeBind { name: name(t,ks[0]), liftedness: type_lifted(t,n), params: move ps, type_exp: type_exp(t,mut b,ks[ks.len()-1]), doc: doc_id }
-    put(mut b,loc(t,n),move f)
+    put(mut b,loc(t,n),.TypeBind { elab: (), name: name(t,ks[0]), liftedness: type_lifted(t,n), params: move ps, type_exp: type_exp(t,mut b,ks[ks.len()-1]), doc: doc_id })
 }
 fn module_param(t: bloodthark.syntax.Tree, mut b: Builder,n: u64) -> u64 {
-    put(mut b,loc(t,n),.ModParam { name: name(t,child(t,n,0)), type_exp: module_type(t,mut b,child(t,n,1)) })
+    put(mut b,loc(t,n),.ModParam { abstract_types: (), name: name(t,child(t,n,0)), type_exp: module_type(t,mut b,child(t,n,1)) })
 }
 fn module_type(t: bloodthark.syntax.Tree, mut b: Builder,n: u64) -> u64 {
     let ks = t.nodes[n].children
-    let f: bloodthark.ast.Form = match tag(t,n) {
-        .ModuleName => .ModTypeVar { name: qname(t,n) },
+    put(mut b,loc(t,n),match tag(t,n) {
+        .ModuleName => .ModTypeVar { subst: (), name: qname(t,n) },
         .Group => .ModTypeParens { inner: module_type(t,mut b,ks[0]) },
         .ModuleSignature => .ModTypeSpecs { specs: [spec(t,mut b,x,.None) for x in ks] },
         .ModuleArrow => {
@@ -374,45 +382,42 @@ fn module_type(t: bloodthark.syntax.Tree, mut b: Builder,n: u64) -> u64 {
             let ref = put(mut b,loc(t,n),.TypeRef { name: qname(t,ks[1]), params: move ps, type_exp: ty })
             .ModTypeWith { base, refinement: ref }
         },
-        _ => .ModTypeVar { name: qname(t,n) }
-    }
-    put(mut b,loc(t,n),move f)
+        _ => .ModTypeVar { subst: (), name: qname(t,n) }
+    })
 }
 fn spec(t: bloodthark.syntax.Tree, mut b: Builder,n: u64, doc_id: Option<u64>) -> u64 {
     let ks = t.nodes[n].children
-    let f: bloodthark.ast.Form = match tag(t,n) {
+    put(mut b,loc(t,n),match tag(t,n) {
         .Doc => { let d = doc(t,mut b,ks[0]); return spec(t,mut b,ks[1],.Some(d)) },
         .Attribute => { return spec(t,mut b,ks[1],doc_id) },
-        .ValueSpec => .ValSpec { name: name(t,ks[0]), params: [type_param(t,mut b,x) for x in ks[1..ks.len()-1]], type_exp: type_exp(t,mut b,ks[ks.len()-1]), doc: doc_id },
+        .ValueSpec => .ValSpec { ty: (), name: name(t,ks[0]), params: [type_param(t,mut b,x) for x in ks[1..ks.len()-1]], type_exp: type_exp(t,mut b,ks[ks.len()-1]), doc: doc_id },
         .TypeSpec => {
             if is_type(t,ks[ks.len()-1]) { .TypeAbbrSpec { bind: typename_bind(t,mut b,n,doc_id) } }
             else { .TypeSpec { name: name(t,ks[0]), liftedness: type_lifted(t,n), params: [type_param(t,mut b,x) for x in ks[1..]], doc: doc_id } }
         },
         .ModuleSpec => .ModSpec { name: name(t,ks[0]), type_exp: module_type(t,mut b,ks[1]), doc: doc_id },
         _ => .IncludeSpec { type_exp: module_type(t,mut b,ks[0]) }
-    }
-    put(mut b,loc(t,n),move f)
+    })
 }
 fn path(t: bloodthark.syntax.Tree,n: u64) -> str {
     if literal(t,n) is .Text(x) { x.clone() } else { "" }
 }
 fn module_exp(t: bloodthark.syntax.Tree, mut b: Builder,n: u64) -> u64 {
     let ks = t.nodes[n].children
-    let f: bloodthark.ast.Form = match tag(t,n) {
+    put(mut b,loc(t,n),match tag(t,n) {
         .ModuleName => .ModVar { name: qname(t,n) },
         .Group => .ModParens { inner: module_exp(t,mut b,ks[0]) },
-        .Import => .ModImport { path: path(t,ks[0]) },
+        .Import => .ModImport { import_name: (), path: path(t,ks[0]) },
         .ModuleBody => .ModDecs { decs: [dec(t,mut b,x,.None,[]) for x in ks] },
-        .ModuleApply => .ModApply { fn_mod: module_exp(t,mut b,ks[0]), arg_mod: module_exp(t,mut b,ks[1]) },
-        .ModuleAscription => .ModAscript { modexp: module_exp(t,mut b,ks[0]), type_exp: module_type(t,mut b,ks[1]) },
-        .ModuleLambda => .ModLambda { param: module_param(t,mut b,ks[0]), type_exp: if ks.len() == 3 { .Some(module_type(t,mut b,ks[1])) } else { .None }, body: module_exp(t,mut b,ks[ks.len()-1]) },
+        .ModuleApply => .ModApply { param_subst: (), result_subst: (), fn_mod: module_exp(t,mut b,ks[0]), arg_mod: module_exp(t,mut b,ks[1]) },
+        .ModuleAscription => .ModAscript { subst: (), modexp: module_exp(t,mut b,ks[0]), type_exp: module_type(t,mut b,ks[1]) },
+        .ModuleLambda => .ModLambda { param: module_param(t,mut b,ks[0]), type_exp: if ks.len() == 3 { .Some((module_type(t,mut b,ks[1]), ())) } else { .None }, body: module_exp(t,mut b,ks[ks.len()-1]) },
         _ => .ModVar { name: qname(t,n) }
-    }
-    put(mut b,loc(t,n),move f)
+    })
 }
 fn dec(t: bloodthark.syntax.Tree, mut b: Builder,n: u64, doc_id: Option<u64>, move attrs: Vec<u64>) -> u64 {
     let ks = t.nodes[n].children
-    let f: bloodthark.ast.Form = match tag(t,n) {
+    put(mut b,loc(t,n),match tag(t,n) {
         .Doc => { let d = doc(t,mut b,ks[0]); return dec(t,mut b,ks[1],.Some(d),move attrs) },
         .Attribute => {
             attrs.push(attr(t,mut b,ks[0]))
@@ -427,7 +432,7 @@ fn dec(t: bloodthark.syntax.Tree, mut b: Builder,n: u64, doc_id: Option<u64>, mo
                 else if is_type(t,x) { ret = .Some(type_exp(t,mut b,x)) }
                 else { ps.push(pat(t,mut b,x)) }
             }
-            let id = put(mut b,loc(t,n),.ValBind { entry: tag(t,n) == .Entry, name: name(t,ks[0]), name_loc: loc(t,ks[0]), type_params: move tp, params: move ps, ret_decl: ret, body: exp(t,mut b,ks[ks.len()-1]), doc: doc_id, attrs: move attrs })
+            let id = put(mut b,loc(t,n),.ValBind { ret_type: (), entry: if tag(t,n) == .Entry { .Some(()) } else { .None }, name: name(t,ks[0]), name_loc: loc(t,ks[0]), type_params: move tp, params: move ps, ret_decl: ret, body: exp(t,mut b,ks[ks.len()-1]), doc: doc_id, attrs: move attrs })
             .ValDec { bind: id }
         },
         .TypeDeclaration => .TypeDec { bind: typename_bind(t,mut b,n,doc_id) },
@@ -437,21 +442,20 @@ fn dec(t: bloodthark.syntax.Tree, mut b: Builder,n: u64, doc_id: Option<u64>, mo
         },
         .ModuleDeclaration => {
             let ps: Vec<u64> = []
-            let ty: Option<u64> = .None
+            let ty: Option<(u64, ())> = .None
             for x in ks[1..ks.len()-1] {
                 if tag(t,x) == .ModuleParameter { ps.push(module_param(t,mut b,x)) }
-                else { ty = .Some(module_type(t,mut b,x)) }
+                else { ty = .Some((module_type(t,mut b,x), ())) }
             }
             let id = put(mut b,loc(t,n),.ModBind { name: name(t,ks[0]), params: move ps, type_exp: ty, modexp: module_exp(t,mut b,ks[ks.len()-1]), doc: doc_id })
             .ModDec { bind: id }
         },
         .Open => .OpenDec { modexp: module_exp(t,mut b,ks[0]) },
         .Local => .LocalDec { dec: dec(t,mut b,ks[0],doc_id,[]) },
-        _ => .ImportDec { path: path(t,ks[0]) }
-    }
-    put(mut b,loc(t,n),move f)
+        _ => .ImportDec { import_name: (), path: path(t,ks[0]) }
+    })
 }
-pub fn lower(t: bloodthark.syntax.Tree, mode: bloodthark.parser.Mode) -> bloodthark.ast.Ast {
+pub fn lower(t: bloodthark.syntax.Tree, mode: bloodthark.parser.Mode) -> bloodthark.ast.Ast<bloodthark.ast.NoInfoNode<str>> {
     let b = Builder { nodes: [] }
     let n = t.root
     let root = match mode {
