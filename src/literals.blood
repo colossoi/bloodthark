@@ -1,0 +1,189 @@
+namespace bloodthark.literals
+
+fn digit(c: u8) -> u64 {
+    if c >= '0' && c <= '9' { (c-'0').to_u64() }
+    else if c >= 'a' && c <= 'f' { (c-'a').to_u64()+10 }
+    else if c >= 'A' && c <= 'F' { (c-'A').to_u64()+10 }
+    else { 255 }
+}
+fn err(at: u64, msg: str) -> bloodthark.syntax.SyntaxError { bloodthark.syntax.SyntaxError { offset: at, message: msg.clone() } }
+
+// Carry propagation keeps arbitrary-size literal values exact; fixed-width
+// token values are separately accumulated modulo 2^64.
+fn add_digit(mut ds: Vec<u8>, base: u64, d: u64) {
+    let carry = d
+    for v in mut ds {
+        let x = v.to_u64()*base+carry
+        v = (x%10).to_u8()
+        carry = x/10
+    }
+    while carry > 0 { ds.push((carry%10).to_u8()); carry /= 10 }
+}
+@overflow(wrap)
+fn parse_unsigned(raw: str, base: u64) -> (str,u64) {
+    let ds: Vec<u8> = [0]
+    let bits: u64 = 0
+    if base == 0 {
+        let i: u64 = 0
+        let b: [u8] = raw
+        while i < b.len() {
+            let v: u64 = match b[i] {
+                'I' => 1, 'V' => 5, 'X' => 10, 'L' => 50, 'C' => 100, 'D' => 500, 'M' => 1000, _ => 0
+            }
+            if v == 0 { break }
+            if i+1 < b.len() {
+                let next = b[i+1]
+                if (v == 1 && (next == 'V' || next == 'X')) || (v == 10 && (next == 'L' || next == 'C')) || (v == 100 && (next == 'D' || next == 'M')) {
+                    let n: u64 = if next == 'V' || next == 'L' || next == 'D' { 5*v } else { 10*v }
+                    bits += n-v
+                    add_digit(mut ds,1,n-v)
+                    i += 2
+                    continue
+                }
+            }
+            bits += v
+            add_digit(mut ds,1,v)
+            i += 1
+        }
+    } else {
+        let b: [u8] = raw
+        for c in b {
+            if c == '_' { continue }
+            let d = digit(c)
+            if d >= base { break }
+            bits = bits*base+d
+            add_digit(mut ds,base,d)
+        }
+    }
+    ds.reverse()
+    let out = std.bytes.Bytes.new()
+    for d in ds { out.push_byte('0'+d) }
+    (out.to_str() ?? "0",bits)
+}
+
+fn clean(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let b: [u8] = raw
+    for c in b { if c != '_' { out.push_byte(c) } }
+    out.to_str() ?? ""
+}
+fn hex_float(raw: str) -> f64 {
+    let b: [u8] = raw
+    let i: u64 = 2
+    let f: f64 = 0.0
+    while i < b.len() && b[i] != '.' { f = f*16.0+digit(b[i]).to_f64(); i += 1 }
+    i += 1
+    let place: f64 = 1.0/16.0
+    while i < b.len() && b[i] != 'p' && b[i] != 'P' {
+        f += digit(b[i]).to_f64()*place
+        place /= 16.0
+        i += 1
+    }
+    i += 1
+    let e = std.num.parse_i64(raw[i..]) ?? 0
+    let exp = if e < 0 { (0-e).to_u64() } else { e.to_u64() }
+    let factor: f64 = if e < 0 { 0.5 } else { 2.0 }
+    while exp > 0 {
+        if exp%2 == 1 { f *= factor }
+        factor *= factor
+        exp /= 2
+    }
+    f
+}
+pub fn number(raw: str) -> bloodthark.syntax.LiteralValue {
+    let s = if raw.starts_with("0r") || raw.starts_with("0R") { raw.clone() } else { clean(raw) }
+    let n = s.len()
+    let base: u64 = if s.starts_with("0x") || s.starts_with("0X") { 16 } else if s.starts_with("0b") || s.starts_with("0B") { 2 } else if s.starts_with("0r") || s.starts_with("0R") { 0 } else { 10 }
+    let is_real = if base == 16 { s.contains(".") } else if base == 10 { s.contains(".") || s.contains("e") || s.contains("E") } else { false }
+    let suffix = ""
+    let end = n
+    if n >= 3 {
+        let tail: view str = s[n-3..]
+        if tail == "i16" || tail == "i32" || tail == "i64" || tail == "u16" || tail == "u32" || tail == "u64" || ((base == 10 || is_real) && (tail == "f16" || tail == "f32" || tail == "f64")) {
+            suffix = tail.to_owned()
+            end -= 3
+        }
+    }
+    if suffix == "" && n >= 2 {
+        let tail: view str = s[n-2..]
+        if tail == "i8" || tail == "u8" { suffix = tail.to_owned(); end -= 2 }
+    }
+    if is_real || suffix.starts_with("f") {
+        let body: view str = s[..end]
+        let v = if base == 16 { hex_float(body) } else { std.num.parse_f64(body) ?? 0.0 }
+        return match suffix {
+            "f16" => .F16(v.to_f16().to_f32()), "f32" => .F32(v.to_f32()), "f64" => .F64(v), _ => .Float(v)
+        }
+    }
+    let start: u64 = if base == 10 { 0 } else { 2 }
+    let (dec,bits) = parse_unsigned(s[start..end],base)
+    match suffix {
+        "i8" => .I8(bits.to_i8()), "i16" => .I16(bits.to_i16()), "i32" => .I32(bits.to_i32()), "i64" => .I64(bits.to_i64()),
+        "u8" => .U8(bits.to_u8()), "u16" => .U16(bits.to_u16()), "u32" => .U32(bits.to_u32()), "u64" => .U64(bits),
+        _ => .Integer(move dec)
+    }
+}
+fn named_escape(s: str) -> Option<u32> {
+    match s {
+        "NUL" => .Some(0), "SOH" => .Some(1), "STX" => .Some(2), "ETX" => .Some(3), "EOT" => .Some(4),
+        "ENQ" => .Some(5), "ACK" => .Some(6), "BEL" => .Some(7), "BS" => .Some(8), "HT" => .Some(9),
+        "LF" => .Some(10), "VT" => .Some(11), "FF" => .Some(12), "CR" => .Some(13), "SO" => .Some(14),
+        "SI" => .Some(15), "DLE" => .Some(16), "DC1" => .Some(17), "DC2" => .Some(18), "DC3" => .Some(19),
+        "DC4" => .Some(20), "NAK" => .Some(21), "SYN" => .Some(22), "ETB" => .Some(23), "CAN" => .Some(24),
+        "EM" => .Some(25), "SUB" => .Some(26), "ESC" => .Some(27), "FS" => .Some(28), "GS" => .Some(29),
+        "RS" => .Some(30), "US" => .Some(31), "SP" => .Some(32), "DEL" => .Some(127), _ => .None
+    }
+}
+pub fn decode(raw: str, at: u64) -> str fails { bloodthark.syntax.SyntaxError } {
+    let out = std.bytes.Bytes.new()
+    let b: [u8] = raw
+    let i: u64 = 1
+    let end = b.len()-1
+    while i < end {
+        if b[i] != '\\' { out.push_byte(b[i]); i += 1; continue }
+        i += 1
+        if i >= end { fail err(at,"unterminated escape") }
+        let c = b[i]
+        i += 1
+        let code: u32 = 0
+        if c == '&' { continue }
+        if c == 'a' { code = 7 }
+        else if c == 'b' { code = 8 }
+        else if c == 'f' { code = 12 }
+        else if c == 'n' { code = 10 }
+        else if c == 'r' { code = 13 }
+        else if c == 't' { code = 9 }
+        else if c == 'v' { code = 11 }
+        else if c == '\\' || c == '"' || c == '\'' { code = c.to_u32() }
+        else if c == '^' && i < end && b[i] >= '@' && b[i] <= '_' { code = (b[i]-'@').to_u32(); i += 1 }
+        else if (c >= '0' && c <= '9') || c == 'x' || c == 'o' {
+            let base: u64 = if c == 'x' { 16 } else if c == 'o' { 8 } else { 10 }
+            if base == 10 { i -= 1 }
+            let st = i
+            let v: u64 = 0
+            while i < end && digit(b[i]) < base {
+                v = v*base+digit(b[i])
+                if v > 1114111 { fail err(at,"escape outside Unicode range") }
+                i += 1
+            }
+            if i == st { fail err(at,"expected escape digits") }
+            code = v.to_u32()
+        } else {
+            let st = i-1
+            let available = std.num.min(3,end-st)
+            let len = available
+            let found = false
+            while len > 0 {
+                if named_escape(raw[st..st+len]) is .Some(v) { code = v; i = st+len; found = true; break }
+                len -= 1
+            }
+            if !found { fail err(at,"invalid escape") }
+        }
+        if std.text.Char.check(code) is .Some(ch) {
+            let strval = ""
+            std.text.push_char(mut strval,ch)
+            out.push_str(strval)
+        } else { fail err(at,"invalid Unicode scalar") }
+    }
+    out.to_str() ?? ""
+}

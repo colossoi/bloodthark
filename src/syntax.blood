@@ -1,0 +1,77 @@
+namespace bloodthark.syntax
+
+@derive(Copy, Eq, Show)
+pub enum TokenKind { Identifier, Keyword, Number, String, Character, Constructor, Operator, Punctuation, IndexOpen, Doc, End }
+
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub start: u64
+    pub end: u64
+    pub start_line: u64 = 1
+    pub start_column: u64 = 1
+    pub end_line: u64 = 1
+    pub end_column: u64 = 1
+}
+
+@derive(Show)
+pub struct Token {
+    pub kind: TokenKind
+    pub text: str
+    pub span: Span
+    pub value: Option<LiteralValue> = .None
+}
+
+@derive(Show)
+pub struct Comment { pub text: str, pub span: Span, pub doc: bool }
+
+@derive(Show)
+pub struct Lexed { pub tokens: Vec<Token>, pub comments: Vec<Comment> }
+
+@derive(Show)
+pub struct SyntaxError { pub offset: u64, pub message: str, pub span: Span = Span { start: 0, end: 0 } }
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Program, Doc, Declaration, Entry, TypeDeclaration, ModuleDeclaration, ModuleTypeDeclaration,
+    Import, Open, Local, Attribute, Name, Operator, TypeParameter, SizeParameter,
+    ModuleName, ModuleBody, ModuleApply, ModuleLambda, ModuleAscription, ModuleParameter,
+    ModuleSignature, ModuleArrow, ModuleRefinement, ValueSpec, TypeSpec, ModuleSpec, Include,
+    TypeName, TypeApply, TypeArray, TypeUnique, TypeTuple, TypeRecord, TypeSum, TypeVariant,
+    TypeArrow, TypeNamedParameter, TypeExistential, TypeGroup, Size, Field,
+    PatternName, PatternWildcard, PatternLiteral, PatternConstructor, PatternTuple,
+    PatternRecord, PatternAscription, PatternGroup,
+    Literal, Variable, Constructor, Hole, Tuple, Array, Record, Group,
+    Apply, Binary, Unary, Index, Slice, Projection, QualifiedOpen, Section,
+    Range, Ascription, Coercion, Update, UpdatePath, Lambda, If, Let, LetFunction,
+    LetUpdate, Loop, For, ForIn, While, Match, Case, Assert, Missing
+}
+
+// All indices are into the node arena. Tokens and source byte spans are retained.
+// Children are ordered by semantic role, with explicit Missing nodes where needed.
+@derive(Show)
+pub struct Node {
+    pub kind: Kind
+    pub span: Span
+    pub first_token: u64
+    pub end_token: u64
+    pub children: Vec<u64>
+}
+
+@derive(Show)
+pub struct Tree {
+    pub filename: str = ""
+    pub tokens: Vec<Token>
+    pub comments: Vec<Comment>
+    pub nodes: Vec<Node>
+    pub root: u64
+}
+
+// Parsed primitive literals, including unbounded polymorphic integers.
+// Integer stores an exact canonical decimal magnitude, never truncates.
+// Fixed-width integers have the upstream token's modular conversion semantics.
+@derive(Show, Eq)
+pub enum LiteralValue {
+    Integer(str), Float(f64), I8(i8), I16(i16), I32(i32), I64(i64),
+    U8(u8), U16(u16), U32(u32), U64(u64),
+    F16(f32), F32(f32), F64(f64), Bool(bool), Text(str), Char(u32)
+}

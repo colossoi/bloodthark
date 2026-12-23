@@ -1,0 +1,199 @@
+namespace bloodthark.lexer
+
+pub fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+pub fn alpha(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+pub fn alnum(c: u8) -> bool { alpha(c) || digit(c) }
+fn ident_tail(c: u8) -> bool { alnum(c) || c == '_' || c == '\'' }
+fn white(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 12 || c == 11 }
+fn hex(c: u8) -> bool { digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+fn roman(c: u8) -> bool { c == 'I' || c == 'V' || c == 'X' || c == 'L' || c == 'C' || c == 'D' || c == 'M' }
+fn op_char(c: u8) -> bool {
+    c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '=' || c == '!' || c == '>' || c == '<' || c == '|' || c == '&' || c == '^' || c == '.'
+}
+fn at(b: [u8], i: u64) -> u8 { if i < b.len() { b[i] } else { 0 } }
+fn starts(b: [u8], i: u64, s: str) -> bool {
+    let bytes: [u8] = s
+    i + bytes.len() <= b.len() && b[i..i+bytes.len()] == bytes
+}
+fn keyword(s: str) -> bool {
+    match s {
+        "if" => true, "then" => true, "else" => true, "let" => true, "def" => true,
+        "loop" => true, "in" => true, "match" => true, "case" => true, "entry" => true,
+        "for" => true, "do" => true, "with" => true, "assert" => true, "true" => true,
+        "false" => true, "while" => true, "include" => true, "import" => true,
+        "type" => true, "module" => true, "val" => true, "open" => true, "local" => true,
+        _ => false
+    }
+}
+fn scan_ident(b: [u8], i: u64) -> u64 {
+    let j = i
+    while j < b.len() && ident_tail(b[j]) { j += 1 }
+    j
+}
+fn scan_digits(b: [u8], i: u64, base: u64) -> u64 {
+    let j = i
+    while j < b.len() {
+        let c = b[j]
+        let valid = c == '_' || (if base == 16 { hex(c) } else if base == 2 { c == '0' || c == '1' } else if base == 0 { roman(c) } else { digit(c) })
+        if !valid { break }
+        j += 1
+    }
+    j
+}
+fn scan_number(b: [u8], i: u64) -> u64 {
+    let base: u64 = 10
+    let j = i
+    if at(b, i) == '0' {
+        let c = at(b, i+1)
+        if (c == 'x' || c == 'X') && hex(at(b,i+2)) { base = 16; j += 2 }
+        if (c == 'b' || c == 'B') && (at(b,i+2) == '0' || at(b,i+2) == '1') { base = 2; j += 2 }
+        if (c == 'r' || c == 'R') && roman(at(b,i+2)) { base = 0; j += 2 }
+    }
+    j = scan_digits(b,j,base)
+    let after_dot = i > 0 && at(b,i-1) == '.'
+    let real = false
+    if !after_dot && (base == 10 || base == 16) && at(b,j) == '.' && (if base == 16 { hex(at(b,j+1)) } else { digit(at(b,j+1)) }) {
+        let end = scan_digits(b,j+1,base)
+        if base == 10 || at(b,end) == 'p' || at(b,end) == 'P' { j = end; real = true }
+    }
+    let c = at(b,j)
+    if !after_dot && ((base == 10 && (c == 'e' || c == 'E')) || (base == 16 && real && (c == 'p' || c == 'P'))) {
+        let k = j+1
+        if at(b,k) == '+' || at(b,k) == '-' { k += 1 }
+        if digit(at(b,k)) { if base == 16 { j = scan_digits(b,k,10) } else { j = k; while digit(at(b,j)) { j += 1 } }; real = true }
+    }
+    let k = at(b,j)
+    if (!real && (k == 'i' || k == 'u')) || (!after_dot && (base == 10 || real) && k == 'f') {
+        if starts(b,j+1,"16") || starts(b,j+1,"32") || starts(b,j+1,"64") { j += 3 }
+        else if k != 'f' && at(b,j+1) == '8' { j += 2 }
+    }
+    j
+}
+
+fn quoted_end(b: [u8], i: u64, quote: u8) -> u64 {
+    let j = i+1
+    while j < b.len() {
+        if b[j] == quote { return j+1 }
+        if b[j] == '\n' || b[j] == '\r' { return i }
+        if b[j] == '\\' { j += 1 }
+        j += 1
+    }
+    i
+}
+
+// A leading apostrophe may be a type parameter, not a character literal.
+fn char_end(b: [u8], i: u64) -> u64 {
+    let j = i+1
+    if at(b,j) == '\\' {
+        j += 1
+        if digit(at(b,j)) { while digit(at(b,j)) { j += 1 } }
+        else { j += 1 }
+    } else if at(b,j) >= 32 && at(b,j) != '\'' {
+        j += 1
+        while at(b,j) >= 128 && at(b,j) < 192 { j += 1 }
+    } else { return i }
+    if at(b,j) == '\'' { j+1 } else { i }
+}
+
+@derive(Copy)
+struct Position { line: u64 = 1, column: u64 = 1, offset: u64 = 0 }
+
+fn advance(mut p: Position, b: [u8], until: u64) {
+    while p.offset < until {
+        let c = b[p.offset]
+        if c == '\n' { p.line += 1; p.column = 1 }
+        else if c == '\t' { p.column += 8 - (p.column-1)%8 }
+        else if c < 128 || c >= 192 { p.column += 1 }
+        p.offset += 1
+    }
+}
+fn span(a: Position, b: Position) -> bloodthark.syntax.Span {
+    bloodthark.syntax.Span { start: a.offset, end: b.offset, start_line: a.line, start_column: a.column, end_line: b.line, end_column: b.column }
+}
+fn doc_end(b: [u8], start: u64) -> u64 {
+    let i = start
+    while i < b.len() && b[i] != '\n' { i += 1 }
+    while i < b.len() {
+        let j = i+1
+        while j < b.len() && (b[j] == ' ' || b[j] == '\t' || b[j] == 12 || b[j] == 11) { j += 1 }
+        if !starts(b,j,"--") { break }
+        i = j
+        while i < b.len() && b[i] != '\n' { i += 1 }
+    }
+    i
+}
+pub fn lex(src: str) -> bloodthark.syntax.Lexed fails { bloodthark.syntax.SyntaxError } {
+    let b: [u8] = src
+    let tokens: Vec<bloodthark.syntax.Token> = []
+    let comments: Vec<bloodthark.syntax.Comment> = []
+    let i: u64 = 0
+    let pos = Position {}
+    while i < b.len() {
+        let c = b[i]
+        if white(c) { i += 1; advance(mut pos,b,i); continue }
+        if starts(b,i,"--") {
+            let start = i
+            let a = pos
+            if starts(b,start,"-- |") {
+                i = doc_end(b,i)
+                advance(mut pos,b,i)
+                tokens.push(bloodthark.syntax.Token { text: src[start..i].clone(), span: span(a,pos), kind: .Doc })
+            } else {
+                while i < b.len() && b[i] != '\n' { i += 1 }
+                advance(mut pos,b,i)
+                comments.push(bloodthark.syntax.Comment { text: src[start..i].clone(), span: span(a,pos), doc: false })
+            }
+            continue
+        }
+        let start = i
+        let a = pos
+        let kind: bloodthark.syntax.TokenKind = .Punctuation
+        if alpha(c) || (c == '_' && alnum(at(b,i+1))) {
+            i = scan_ident(b,i+1)
+            kind = if keyword(src[start..i]) { .Keyword } else { .Identifier }
+        } else if digit(c) {
+            i = scan_number(b,i)
+            kind = .Number
+        } else if c == '"' {
+            i = quoted_end(b,i,c)
+            if i == start { fail bloodthark.syntax.SyntaxError { offset: start, message: "unterminated string" } }
+            kind = .String
+        } else if c == '\'' && char_end(b,i) > i {
+            i = char_end(b,i)
+            kind = .Character
+        } else if c == '#' && (alpha(at(b,i+1)) || at(b,i+1) == '_') {
+            i = scan_ident(b,i+1)
+            kind = .Constructor
+        } else if starts(b,i,"#[") || starts(b,i,":>") || starts(b,i,"'^") || starts(b,i,"'~") {
+            i += 2
+        } else if starts(b,i,"???") || starts(b,i,"..<") || starts(b,i,"..>") || starts(b,i,"...") {
+            i += 3
+        } else if starts(b,i,"..") { i += 2 }
+        else if c == '[' {
+            if i > 0 && (ident_tail(b[i-1]) || b[i-1] == ')' || b[i-1] == ']') { kind = .IndexOpen }
+            i += 1
+        } else if c == '.' { i += 1 }
+        else if op_char(c) {
+            i += 1
+            while i < b.len() && op_char(b[i]) { i += 1 }
+            let s: view str = src[start..i]
+            if s != "=" && s != "->" && s != "!" { kind = .Operator }
+        } else if c == '(' || c == ')' || c == '{' || c == '}' || c == ']' || c == ',' || c == '_' || c == '?' || c == '\\' || c == '\'' || c == '\x60' || c == ':' || c == '~' || c == '$' {
+            i += 1
+        } else {
+            fail bloodthark.syntax.SyntaxError { offset: i, message: "invalid character" }
+        }
+        advance(mut pos,b,i)
+        let raw: str = src[start..i].clone()
+        let val: Option<bloodthark.syntax.LiteralValue> = if kind == .Number { .Some(bloodthark.literals.number(raw)) }
+        else if kind == .String { .Some(.Text(bloodthark.literals.decode(raw,start)?)) }
+        else if kind == .Character {
+            let decoded = bloodthark.literals.decode(raw,start)?
+            if decoded.is_empty() || std.text.char_count(decoded) != 1 { fail bloodthark.syntax.SyntaxError { offset: start, span: span(a,pos), message: "invalid character literal" } }
+            .Some(.Char(std.text.decode_char(decoded,0).c))
+        } else if raw == "true" || raw == "false" { .Some(.Bool(raw == "true")) } else { .None }
+        tokens.push(bloodthark.syntax.Token { kind, text: move raw, span: span(a,pos), value: move val })
+    }
+    tokens.push(bloodthark.syntax.Token { kind: .End, text: "", span: span(pos,pos) })
+    bloodthark.syntax.Lexed { tokens: move tokens, comments: move comments }
+}

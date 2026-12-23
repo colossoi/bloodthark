@@ -1,0 +1,928 @@
+namespace bloodthark.parser
+
+struct Parser {
+    tokens: Vec<bloodthark.syntax.Token>
+    nodes: Vec<bloodthark.syntax.Node>
+    pos: u64 = 0
+}
+
+fn text_at(p: Parser, i: u64) -> str {
+    if i < p.tokens.len() { p.tokens[i].text.clone() } else { "" }
+}
+fn peek(p: Parser) -> str { text_at(p, p.pos) }
+fn kind_at(p: Parser, i: u64) -> bloodthark.syntax.TokenKind {
+    if i < p.tokens.len() { p.tokens[i].kind } else { .End }
+}
+fn kind(p: Parser) -> bloodthark.syntax.TokenKind { kind_at(p,p.pos) }
+fn is_at(p: Parser, s: str) -> bool { p.tokens[p.pos].text == s }
+fn done(p: Parser) -> bool { kind(p) == .End }
+fn bump(mut p: Parser) { if !done(p) { p.pos += 1 } }
+fn eat(mut p: Parser, s: str) -> bool {
+    if is_at(p,s) { bump(mut p); true } else { false }
+}
+fn error(p: Parser, s: str) -> bloodthark.syntax.SyntaxError {
+    bloodthark.syntax.SyntaxError { offset: p.tokens[p.pos].span.start, span: p.tokens[p.pos].span, message: "$s; found \"${peek(p)}\"" }
+}
+fn expect(mut p: Parser, s: str) fails { bloodthark.syntax.SyntaxError } {
+    if !eat(mut p,s) { fail error(p,"expected '$s'") }
+}
+fn make(mut p: Parser, k: bloodthark.syntax.Kind, start: u64, move kids: Vec<u64>) -> u64 {
+    let a = p.tokens[start].span
+    let b = if p.pos > start { p.tokens[p.pos-1].span } else { bloodthark.syntax.Span { start: a.start, end: a.start, start_line: a.start_line, end_line: a.start_line, start_column: a.start_column, end_column: a.start_column } }
+    let n = p.nodes.len()
+    p.nodes.push(bloodthark.syntax.Node { kind: k, span: bloodthark.syntax.Span { start: a.start, end: b.end, start_line: a.start_line, start_column: a.start_column, end_line: b.end_line, end_column: b.end_column }, first_token: start, end_token: p.pos, children: move kids })
+    n
+}
+fn leaf(mut p: Parser, k: bloodthark.syntax.Kind) -> u64 {
+    let start = p.pos
+    bump(mut p)
+    make(mut p,k,start,[])
+}
+fn missing(mut p: Parser) -> u64 { make(mut p,.Missing,p.pos,[]) }
+fn begin_of(p: Parser, n: u64) -> u64 { p.nodes[n].first_token }
+fn name(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    if kind(p) != .Identifier { fail error(p,"expected identifier") }
+    leaf(mut p,.Name)
+}
+fn nat_token(p: Parser) -> bool {
+    if kind(p) != .Number { return false }
+    let bs: [u8] = p.tokens[p.pos].text
+    for c in bs { if !bloodthark.lexer.digit(c) && c != '_' { return false } }
+    true
+}
+fn int_token(p: Parser) -> bool {
+    if kind(p) != .Number { return false }
+    if p.tokens[p.pos].value is .Some(v) { return v is .Integer(_) }
+    false
+}
+fn field_name(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    if kind(p) != .Identifier && !nat_token(p) { fail error(p,"expected record field") }
+    leaf(mut p,.Name)
+}
+fn qname(mut p: Parser, k: bloodthark.syntax.Kind) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let start = p.pos
+    if kind(p) != .Identifier { fail error(p,"expected qualified name") }
+    bump(mut p)
+    while is_at(p,".") && kind_at(p,p.pos+1) == .Identifier {
+        bump(mut p)
+        bump(mut p)
+    }
+    make(mut p,k,start,[])
+}
+fn bracket(p: Parser) -> bool { is_at(p,"[") }
+fn indexed(p: Parser) -> bool { kind(p) == .IndexOpen }
+fn literal(p: Parser) -> bool {
+    let k = kind(p)
+    k == .Number || k == .String || k == .Character || is_at(p,"true") || is_at(p,"false")
+}
+fn attribute(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let start = p.pos
+    expect(mut p,"#[")?
+    let a = attr_info(mut p)?
+    expect(mut p,"]")?
+    make(mut p,.Attribute,start,[a])
+}
+fn attr_info(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let start = p.pos
+    let kids: Vec<u64> = []
+    if eat(mut p,"$") { kids.push(name(mut p)?) }
+    else if kind(p) == .Identifier || int_token(p) {
+        let compound = kind(p) == .Identifier
+        kids.push(leaf(mut p,.Name))
+        if compound && eat(mut p,"(") {
+            if !is_at(p,")") {
+                kids.push(attr_info(mut p)?)
+                while eat(mut p,",") { if is_at(p,")") { break }; kids.push(attr_info(mut p)?) }
+            }
+            expect(mut p,")")?
+        }
+    } else { fail error(p,"expected attribute") }
+    make(mut p,.Attribute,start,move kids)
+}
+fn type_params(mut p: Parser) -> Vec<u64> fails { bloodthark.syntax.SyntaxError } {
+    let ns: Vec<u64> = []
+    while true {
+        let start = p.pos
+        if bracket(p) {
+            bump(mut p)
+            let n = name(mut p)?
+            expect(mut p,"]")?
+            ns.push(make(mut p,.SizeParameter,start,[n]))
+        } else if is_at(p,"'") || is_at(p,"'^") || is_at(p,"'~") {
+            bump(mut p)
+            let n = name(mut p)?
+            ns.push(make(mut p,.TypeParameter,start,[n]))
+        } else { break }
+    }
+    ns
+}
+fn size(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let start = p.pos
+    expect(mut p,"[")?
+    let kids: Vec<u64> = []
+    if !is_at(p,"]") { kids.push(expr(mut p,0,false)?) }
+    expect(mut p,"]")?
+    make(mut p,.Size,start,move kids)
+}
+fn type_atom_start(p: Parser) -> bool {
+    kind(p) == .Identifier || is_at(p,"(") || is_at(p,"{") || bracket(p)
+}
+fn type_atom(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let start = p.pos
+    if bracket(p) {
+        let d = size(mut p)?
+        let t = type_term(mut p)?
+        return make(mut p,.TypeArray,start,[d,t])
+    }
+    if eat(mut p,"(") {
+        let kids: Vec<u64> = []
+        if eat(mut p,")") { return make(mut p,.TypeTuple,start,[]) }
+        if kind(p) == .Identifier && text_at(p,p.pos+1) == ":" {
+            let n = name(mut p)?
+            expect(mut p,":")?
+            let t = type_expr(mut p)?
+            expect(mut p,")")?
+            return make(mut p,.TypeNamedParameter,start,[n,t])
+        }
+        kids.push(type_expr(mut p)?)
+        let tuple = eat(mut p,",")
+        if tuple {
+            if is_at(p,")") { fail error(p,"tuple requires two elements") }
+            while !is_at(p,")") {
+                kids.push(type_expr(mut p)?)
+                if !eat(mut p,",") { break }
+            }
+        }
+        expect(mut p,")")?
+        return make(mut p,if tuple { .TypeTuple } else { .TypeGroup },start,move kids)
+    }
+    if eat(mut p,"{") {
+        let kids: Vec<u64> = []
+        while !is_at(p,"}") {
+            let st = p.pos
+            let f = field_name(mut p)?
+            expect(mut p,":")?
+            let t = type_expr(mut p)?
+            kids.push(make(mut p,.Field,st,[f,t]))
+            if !eat(mut p,",") { break }
+        }
+        expect(mut p,"}")?
+        return make(mut p,.TypeRecord,start,move kids)
+    }
+    qname(mut p,.TypeName)?
+}
+
+fn type_term(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let start = p.pos
+    if eat(mut p,"*") {
+        let t = type_term(mut p)?
+        return make(mut p,.TypeUnique,start,[t])
+    }
+    if kind(p) == .Constructor {
+        let variants: Vec<u64> = []
+        loop {
+            let st = p.pos
+            if kind(p) != .Constructor { fail error(p,"expected sum variant") }
+            let args: Vec<u64> = [leaf(mut p,.Name)]
+            while type_atom_start(p) { args.push(type_atom(mut p)?) }
+            variants.push(make(mut p,.TypeVariant,st,move args))
+            if !eat(mut p,"|") { break }
+        }
+        return make(mut p,.TypeSum,start,move variants)
+    }
+    let lhs = type_atom(mut p)?
+    if p.nodes[lhs].kind == .TypeNamedParameter { return lhs }
+    while type_atom_start(p) {
+        let rhs = if bracket(p) { size(mut p)? } else { type_atom(mut p)? }
+        if p.nodes[rhs].kind == .TypeNamedParameter { fail error(p,"named parameter requires arrow") }
+        lhs = make(mut p,.TypeApply,start,[lhs,rhs])
+    }
+    lhs
+}
+fn type_expr(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let start = p.pos
+    if eat(mut p,"?") {
+        let kids = type_params(mut p)?
+        if kids.is_empty() { fail error(p,"expected existential size binder") }
+        for n in kids { if p.nodes[n].kind != .SizeParameter { fail error(p,"expected existential size binder") } }
+        expect(mut p,".")?
+        kids.push(type_expr(mut p)?)
+        return make(mut p,.TypeExistential,start,move kids)
+    }
+    let lhs = type_term(mut p)?
+    if eat(mut p,"->") {
+        let rhs = type_expr(mut p)?
+        return make(mut p,.TypeArrow,start,[lhs,rhs])
+    }
+    if p.nodes[lhs].kind == .TypeNamedParameter { fail error(p,"named parameter requires arrow type") }
+    lhs
+}
+
+fn op_token(p: Parser, i: u64) -> bool {
+    kind_at(p,i) == .Operator && text_at(p,i) != "=" && text_at(p,i) != "->"
+}
+fn op_index(p: Parser) -> u64 {
+    if op_token(p,p.pos) { return p.pos }
+    if is_at(p,"`") { return p.pos }
+    let i = p.pos
+    while kind_at(p,i) == .Identifier && text_at(p,i+1) == "." {
+        if p.tokens[i].span.end != p.tokens[i+1].span.start || p.tokens[i+1].span.end != p.tokens[i+2].span.start { break }
+        i += 2
+        if op_token(p,i) { return i }
+    }
+    p.tokens.len()
+}
+fn operator_end(p: Parser, i: u64) -> u64 {
+    if text_at(p,i) == "`" {
+        let j = i+1
+        while kind_at(p,j) == .Identifier && text_at(p,j+1) == "." { j += 2 }
+        if kind_at(p,j) == .Identifier && text_at(p,j+1) == "`" { return j+2 }
+    }
+    i+1
+}
+fn precedence(s: str) -> u64 {
+    if s == "`" { return 4 }
+    if s.starts_with("|>") { return 6 }
+    if s.starts_with("<|") { return 7 }
+    if s.starts_with("||") { return 8 }
+    if s.starts_with("&&") { return 9 }
+    if s.starts_with("==") || s.starts_with("!=") || s.starts_with("<=") || s.starts_with(">=") || s.starts_with("<") || s.starts_with(">") && !s.starts_with(">>") || s.starts_with("!") || s.starts_with("=") {
+        if !s.starts_with("<<") { return 10 }
+    }
+    if s.starts_with("&") || s.starts_with("^") || s.starts_with("|") { return 11 }
+    if s.starts_with("<<") || s.starts_with(">>") { return 12 }
+    if s.starts_with("+") || s.starts_with("-") { return 13 }
+    if s.starts_with("**") { return 15 }
+    14
+}
+fn operator(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let start = p.pos
+    if eat(mut p,"`") {
+        if kind(p) != .Identifier { fail error(p,"expected infix name") }
+        let q = qname(mut p,.Name)?
+        expect(mut p,"`")?
+        return make(mut p,.Operator,start,[q])
+    }
+    let i = op_index(p)
+    if i >= p.tokens.len() { fail error(p,"expected operator") }
+    p.pos = i+1
+    make(mut p,.Operator,start,[])
+}
+fn binding_operator(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let at = p.pos
+    let n = operator(mut p)?
+    if p.tokens[at].kind == .Identifier { fail error(p,"cannot bind qualified operator") }
+    if p.tokens[at].text == "`" {
+        if p.nodes[n].children.len() > 0 {
+            let q = p.nodes[n].children[0]
+            if p.nodes[q].end_token - p.nodes[q].first_token > 1 { fail error(p,"cannot bind qualified operator") }
+        }
+    }
+    n
+}
+fn pat_start(p: Parser) -> bool {
+    kind(p) == .Identifier || kind(p) == .Constructor || (literal(p) && kind(p) != .String) || is_at(p,"_") || is_at(p,"(") || is_at(p,"{")
+}
+fn pat_atom(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    if kind(p) == .Identifier { return leaf(mut p,.PatternName) }
+    if kind(p) == .Constructor { return leaf(mut p,.PatternConstructor) }
+    if is_at(p,"_") { return leaf(mut p,.PatternWildcard) }
+    if literal(p) && kind(p) != .String { return leaf(mut p,.PatternLiteral) }
+    if eat(mut p,"-") {
+        if kind(p) != .Number { fail error(p,"expected numeric pattern") }
+        bump(mut p)
+        return make(mut p,.PatternLiteral,st,[])
+    }
+    if eat(mut p,"(") {
+        if eat(mut p,")") { return make(mut p,.PatternTuple,st,[]) }
+        if op_index(p) < p.tokens.len() && text_at(p,operator_end(p,op_index(p))) == ")" {
+            let op = binding_operator(mut p)?
+            expect(mut p,")")?
+            return make(mut p,.PatternName,st,[op])
+        }
+        let kids: Vec<u64> = [pattern(mut p)?]
+        let tuple = eat(mut p,",")
+        if tuple {
+            if is_at(p,")") { fail error(p,"tuple requires two elements") }
+            while !is_at(p,")") {
+                kids.push(pattern(mut p)?)
+                if !eat(mut p,",") { break }
+            }
+        }
+        expect(mut p,")")?
+        return make(mut p,if tuple { .PatternTuple } else { .PatternGroup },st,move kids)
+    }
+    if eat(mut p,"{") {
+        let kids: Vec<u64> = []
+        while !is_at(p,"}") {
+            let at = p.pos
+            let f = field_name(mut p)?
+            let fs: Vec<u64> = [f]
+            if eat(mut p,"=") { fs.push(pattern(mut p)?) }
+            else if eat(mut p,":") { fs.push(type_expr(mut p)?) }
+            kids.push(make(mut p,.Field,at,move fs))
+            if !eat(mut p,",") { break }
+        }
+        expect(mut p,"}")?
+        return make(mut p,.PatternRecord,st,move kids)
+    }
+    fail error(p,"expected pattern")
+}
+fn pattern(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    if is_at(p,"#[") {
+        let a = attribute(mut p)?
+        let v = pattern(mut p)?
+        return make(mut p,.Attribute,st,[a,v])
+    }
+    let ctor = kind(p) == .Constructor
+    let lhs = pat_atom(mut p)?
+    if ctor && (pat_start(p) || is_at(p,"-")) {
+        let args: Vec<u64> = [lhs]
+        while pat_start(p) || is_at(p,"-") { args.push(pat_atom(mut p)?) }
+        lhs = make(mut p,.PatternConstructor,st,move args)
+    }
+    if eat(mut p,":") {
+        if ctor && !p.nodes[lhs].children.is_empty() { fail error(p,"constructor pattern ascription requires parentheses") }
+        let t = type_expr(mut p)?
+        lhs = make(mut p,.PatternAscription,st,[lhs,t])
+    }
+    lhs
+}
+
+fn atom_start(p: Parser) -> bool {
+    kind(p) == .Identifier || kind(p) == .Constructor || literal(p) || is_at(p,"???") || is_at(p,"(") || is_at(p,"{") || (bracket(p) && !indexed(p))
+}
+fn list_expr(mut p: Parser, close: str) -> Vec<u64> fails { bloodthark.syntax.SyntaxError } {
+    let items: Vec<u64> = []
+    if !is_at(p,close) {
+        items.push(expr(mut p,0,false)?)
+        while eat(mut p,",") {
+            while eat(mut p,",") {}
+            if is_at(p,close) { break }
+            items.push(expr(mut p,0,false)?)
+        }
+    }
+    expect(mut p,close)?
+    move items
+}
+fn indices(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    expect(mut p,"[")?
+    let kids: Vec<u64> = []
+    if !is_at(p,"]") {
+        loop {
+            let d = p.pos
+            let a = if is_at(p,":") { missing(mut p) } else { expr(mut p,3,false)? }
+            if eat(mut p,":") {
+                let b = if is_at(p,":") || is_at(p,",") || is_at(p,"]") { missing(mut p) } else { expr(mut p,3,false)? }
+                let c = if eat(mut p,":") { expr(mut p,3,false)? } else { missing(mut p) }
+                kids.push(make(mut p,.Slice,d,[a,b,c]))
+            } else { kids.push(a) }
+            if !eat(mut p,",") || is_at(p,"]") { break }
+        }
+    }
+    expect(mut p,"]")?
+    make(mut p,.Index,st,move kids)
+}
+fn update_path(mut p: Parser, section: bool) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    let kids: Vec<u64> = []
+    while bracket(p) || is_at(p,".") || (!section && (kind(p) == .Identifier || kind(p) == .Number)) {
+        let _ = eat(mut p,".")
+        if bracket(p) { kids.push(indices(mut p)?) }
+        else { kids.push(field_name(mut p)?) }
+    }
+    if kids.is_empty() { fail error(p,"expected update path") }
+    make(mut p,.UpdatePath,st,move kids)
+}
+fn parens(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    expect(mut p,"(")?
+    if eat(mut p,")") { return make(mut p,.Tuple,st,[]) }
+    if is_at(p,".") {
+        let path = update_path(mut p,true)?
+        expect(mut p,")")?
+        return make(mut p,.Section,st,[path])
+    }
+    let oi = op_index(p)
+    if oi < p.tokens.len() && (peek(p) != "-" || text_at(p,operator_end(p,oi)) == ")") {
+        let op = operator(mut p)?
+        let kids: Vec<u64> = [op]
+        if !is_at(p,")") { kids.push(expr(mut p,3,true)?) }
+        expect(mut p,")")?
+        return make(mut p,.Section,st,move kids)
+    }
+    let lhs = expr(mut p,0,true)?
+    if op_index(p) < p.tokens.len() {
+        let power = precedence(text_at(p,op_index(p)))
+        let op = operator(mut p)?
+        if p.nodes[lhs].kind == .Ascription || p.nodes[lhs].kind == .Coercion { fail error(p,"section operand requires parentheses") }
+        if p.nodes[lhs].kind == .Binary {
+            let o = p.nodes[lhs].children[1]
+            if precedence(text_at(p,p.nodes[o].end_token-1)) < power { fail error(p,"section operand requires parentheses") }
+        }
+        expect(mut p,")")?
+        return make(mut p,.Section,st,[lhs,op])
+    }
+    if eat(mut p,",") {
+        let kids: Vec<u64> = [lhs]
+        if is_at(p,")") { fail error(p,"tuple requires two elements") }
+        while !is_at(p,")") {
+            kids.push(expr(mut p,0,false)?)
+            if !eat(mut p,",") { break }
+        }
+        expect(mut p,")")?
+        return make(mut p,.Tuple,st,move kids)
+    }
+    expect(mut p,")")?
+    make(mut p,.Group,st,[lhs])
+}
+fn atom(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    let lhs: u64 = if literal(p) { leaf(mut p,.Literal) }
+    else if kind(p) == .Identifier { qname(mut p,.Variable)? }
+    else if kind(p) == .Constructor { leaf(mut p,.Constructor) }
+    else if is_at(p,"???") { leaf(mut p,.Hole) }
+    else if is_at(p,"(") { parens(mut p)? }
+    else if bracket(p) {
+        bump(mut p)
+        let kids = list_expr(mut p,"]")?
+        make(mut p,.Array,st,move kids)
+    } else if eat(mut p,"{") {
+        let kids: Vec<u64> = []
+        while !is_at(p,"}") {
+            let at = p.pos
+            let f = field_name(mut p)?
+            let fields: Vec<u64> = [f]
+            if eat(mut p,"=") { fields.push(expr(mut p,0,false)?) }
+            else if p.tokens[p.nodes[f].first_token].kind != .Identifier { fail error(p,"record pun requires a name") }
+            kids.push(make(mut p,.Field,at,move fields))
+            if !eat(mut p,",") { break }
+        }
+        expect(mut p,"}")?
+        make(mut p,.Record,st,move kids)
+    } else { fail error(p,"expected expression atom") }
+    while true {
+        if indexed(p) {
+            let ix = indices(mut p)?
+            lhs = make(mut p,.Index,st,[lhs,ix])
+        } else if is_at(p,".") && (kind_at(p,p.pos+1) == .Identifier || kind_at(p,p.pos+1) == .Number || text_at(p,p.pos+1) == "(") {
+            bump(mut p)
+            if eat(mut p,"(") {
+                if p.nodes[lhs].kind != .Variable { fail error(p,"can only locally open module names") }
+                let e = expr(mut p,0,false)?
+                expect(mut p,")")?
+                lhs = make(mut p,.QualifiedOpen,st,[lhs,e])
+            } else {
+                let f = field_name(mut p)?
+                lhs = make(mut p,.Projection,st,[lhs,f])
+            }
+        } else { break }
+    }
+    lhs
+}
+
+fn lambda(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    expect(mut p,"\\")?
+    let kids: Vec<u64> = []
+    while pat_start(p) { kids.push(pat_atom(mut p)?) }
+    if kids.is_empty() { fail error(p,"expected lambda parameter") }
+    if eat(mut p,":") { kids.push(type_term(mut p)?) }
+    expect(mut p,"->")?
+    kids.push(expr(mut p,0,false)?)
+    make(mut p,.Lambda,st,move kids)
+}
+fn let_expr(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    expect(mut p,"let")?
+    let kids: Vec<u64> = []
+    let k: bloodthark.syntax.Kind = .Let
+    // Indexed brackets immediately after a name are update syntax, while
+    // spaced size binders may introduce a local function.
+    if bracket(p) {
+        kids = type_params(mut p)?
+        kids.push(pattern(mut p)?)
+    } else if kind(p) == .Identifier {
+        let at = p.pos
+        let n = leaf(mut p,.PatternName)
+        kids.push(n)
+        if indexed(p) || is_at(p,".") {
+            k = .LetUpdate
+            kids.push(update_path(mut p,true)?)
+        } else if pat_start(p) || bracket(p) || is_at(p,"'") || is_at(p,"'^") || is_at(p,"'~") {
+            k = .LetFunction
+            let ps = type_params(mut p)?
+            for a in ps { kids.push(a) }
+            if !pat_start(p) { fail error(p,"expected local function parameter") }
+            while pat_start(p) { kids.push(pat_atom(mut p)?) }
+        } else if eat(mut p,":") {
+            let ty = type_expr(mut p)?
+            kids[0] = make(mut p,.PatternAscription,at,[n,ty])
+        }
+        if k == .LetFunction && eat(mut p,":") { kids.push(type_expr(mut p)?) }
+    } else { kids.push(pattern(mut p)?) }
+    expect(mut p,"=")?
+    kids.push(expr(mut p,0,false)?)
+    if eat(mut p,"in") { kids.push(expr(mut p,0,false)?) }
+    else if is_at(p,"let") { kids.push(let_expr(mut p)?) }
+    else { fail error(p,"expected 'in' or subsequent let") }
+    make(mut p,k,st,move kids)
+}
+fn prefix(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    if eat(mut p,"if") {
+        let c = expr(mut p,0,false)?
+        expect(mut p,"then")?
+        let a = expr(mut p,0,false)?
+        expect(mut p,"else")?
+        let b = expr(mut p,0,false)?
+        return make(mut p,.If,st,[c,a,b])
+    }
+    if is_at(p,"let") { return let_expr(mut p)? }
+    if eat(mut p,"loop") {
+        let pat = pattern(mut p)?
+        let init = if eat(mut p,"=") { expr(mut p,0,false)? } else { missing(mut p) }
+        let at = p.pos
+        let form: u64 = if eat(mut p,"for") {
+            let v = pattern(mut p)?
+            if eat(mut p,"<") {
+                if p.nodes[v].kind != .PatternName || p.nodes[v].end_token != p.nodes[v].first_token+1 { fail error(p,"expected loop index name") }
+                let bound = expr(mut p,0,false)?
+                make(mut p,.For,at,[v,bound])
+            } else {
+                expect(mut p,"in")?
+                let xs = expr(mut p,0,false)?
+                make(mut p,.ForIn,at,[v,xs])
+            }
+        } else {
+            expect(mut p,"while")?
+            let c = expr(mut p,0,false)?
+            make(mut p,.While,at,[c])
+        }
+        expect(mut p,"do")?
+        let body = expr(mut p,0,false)?
+        return make(mut p,.Loop,st,[pat,init,form,body])
+    }
+    if eat(mut p,"match") {
+        let kids: Vec<u64> = [expr(mut p,0,false)?]
+        if !is_at(p,"case") { fail error(p,"expected match case") }
+        while eat(mut p,"case") {
+            let at = p.pos-1
+            let pat = pattern(mut p)?
+            expect(mut p,"->")?
+            let rhs = expr(mut p,0,false)?
+            kids.push(make(mut p,.Case,at,[pat,rhs]))
+        }
+        return make(mut p,.Match,st,move kids)
+    }
+    if eat(mut p,"assert") {
+        let c = atom(mut p)?
+        let body = expr(mut p,0,false)?
+        return make(mut p,.Assert,st,[c,body])
+    }
+    if is_at(p,"#[") {
+        let a = attribute(mut p)?
+        let e = expr(mut p,0,false)?
+        return make(mut p,.Attribute,st,[a,e])
+    }
+    if is_at(p,"\\") { return lambda(mut p)? }
+    if is_at(p,"-") || is_at(p,"!") {
+        let op = leaf(mut p,.Operator)
+        let rhs = expr(mut p,16,false)?
+        return make(mut p,.Unary,st,[op,rhs])
+    }
+    atom(mut p)?
+}
+
+fn primitive_array(p: Parser, n: u64) -> bool {
+    let kids = p.nodes[n].children
+    if kids.is_empty() { return false }
+    let typ: u64 = 0
+    for x in kids {
+        if p.nodes[x].kind != .Literal { return false }
+        let tok = p.tokens[p.nodes[x].first_token]
+        if tok.value is .Some(v) {
+            let t: u64 = match v {
+                .I8(_) => 1, .I16(_) => 2, .I32(_) => 3, .I64(_) => 4, .U8(_) => 5, .U16(_) => 6, .U32(_) => 7, .U64(_) => 8,
+                .F16(_) => 9, .F32(_) => 10, .F64(_) => 11, .Bool(_) => 12, _ => 0
+            }
+            if t == 0 || (typ != 0 && t != typ) { return false }
+            typ = t
+        } else { return false }
+    }
+    true
+}
+fn apply(mut p: Parser, lhs: u64, rhs: u64) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = begin_of(p,lhs)
+    let k = p.nodes[lhs].kind
+    if k == .Index && p.nodes[rhs].kind == .Array && !primitive_array(p,rhs) { fail error(p,"incorrect syntax for multi-dimensional indexing") }
+    if k == .Apply || k == .Constructor {
+        let kids = p.nodes[lhs].children.clone()
+        kids.push(rhs)
+        return make(mut p,k,st,move kids)
+    }
+    make(mut p,.Apply,st,[lhs,rhs])
+}
+// Pratt binding powers correspond to Parser.y precedence rows.
+// Ascription 2, ranges 3, backticks 4, update 5, operators 6..15,
+// application 16, atom postfix indexing/projection handled in atom.
+fn expr(mut p: Parser, min: u64, section: bool) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let lhs = prefix(mut p)?
+    let st = begin_of(p,lhs)
+    while !done(p) {
+        if min <= 2 && (is_at(p,":") || is_at(p,":>")) {
+            let k: bloodthark.syntax.Kind = if eat(mut p,":") { .Ascription } else { bump(mut p); .Coercion }
+            let t = type_expr(mut p)?
+            lhs = make(mut p,k,st,[lhs,t])
+            continue
+        }
+        if min <= 3 && (is_at(p,"..") || is_at(p,"...") || is_at(p,"..<") || is_at(p,"..>")) {
+            let kids: Vec<u64> = [lhs]
+            if eat(mut p,"..") {
+                kids.push(expr(mut p,4,false)?)
+                if !is_at(p,"...") && !is_at(p,"..<") && !is_at(p,"..>") { fail error(p,"range requires ... or ..< or ..>") }
+            }
+            kids.push(leaf(mut p,.Operator))
+            kids.push(expr(mut p,3,false)?)
+            lhs = make(mut p,.Range,st,move kids)
+            continue
+        }
+        if min <= 5 && eat(mut p,"with") {
+            let path = update_path(mut p,false)?
+            expect(mut p,"=")?
+            let rhs = expr(mut p,6,false)?
+            lhs = make(mut p,.Update,st,[lhs,path,rhs])
+            continue
+        }
+        let oi = op_index(p)
+        if oi < p.tokens.len() {
+            let opstr = text_at(p,oi)
+            let power = precedence(opstr)
+            if power < min { break }
+            if section && text_at(p,operator_end(p,oi)) == ")" { break }
+            let op = operator(mut p)?
+            let rhs = expr(mut p,if opstr.starts_with("<|") { power } else { power+1 },section)?
+            lhs = make(mut p,.Binary,st,[lhs,op,rhs])
+            continue
+        }
+        if min <= 16 && atom_start(p) {
+            let rhs = atom(mut p)?
+            lhs = apply(mut p,lhs,rhs)?
+            continue
+        }
+        if min <= 16 && is_at(p,"\\") {
+            let rhs = lambda(mut p)?
+            lhs = apply(mut p,lhs,rhs)?
+            continue
+        }
+        break
+    }
+    lhs
+}
+
+fn mod_param(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    expect(mut p,"(")?
+    let n = name(mut p)?
+    expect(mut p,":")?
+    let t = mod_type(mut p)?
+    expect(mut p,")")?
+    make(mut p,.ModuleParameter,st,[n,t])
+}
+fn spec(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    if kind(p) == .Doc {
+        let d = leaf(mut p,.Doc)
+        let n = spec(mut p)?
+        return make(mut p,.Doc,st,[d,n])
+    }
+    if is_at(p,"#[") {
+        let a = attribute(mut p)?
+        let s = spec(mut p)?
+        return make(mut p,.Attribute,st,[a,s])
+    }
+    if eat(mut p,"val") {
+        let n = if kind(p) == .Identifier { name(mut p)? }
+        else if eat(mut p,"(") {
+            let op = binding_operator(mut p)?
+            expect(mut p,")")?
+            op
+        } else { binding_operator(mut p)? }
+        let kids: Vec<u64> = [n]
+        let tp = type_params(mut p)?
+        for t in tp { kids.push(t) }
+        expect(mut p,":")?
+        kids.push(type_expr(mut p)?)
+        return make(mut p,.ValueSpec,st,move kids)
+    }
+    if eat(mut p,"type") {
+        if is_at(p,"~") || is_at(p,"^") { bump(mut p) }
+        let kids: Vec<u64> = [name(mut p)?]
+        let tp = type_params(mut p)?
+        for t in tp { kids.push(t) }
+        if eat(mut p,"=") { kids.push(type_expr(mut p)?) }
+        return make(mut p,.TypeSpec,st,move kids)
+    }
+    if eat(mut p,"module") {
+        let n = name(mut p)?
+        expect(mut p,":")?
+        let t = mod_type(mut p)?
+        return make(mut p,.ModuleSpec,st,[n,t])
+    }
+    if eat(mut p,"include") {
+        let t = mod_type(mut p)?
+        return make(mut p,.Include,st,[t])
+    }
+    fail error(p,"expected module specification")
+}
+fn mod_type_atom(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    if eat(mut p,"{") {
+        let kids: Vec<u64> = []
+        while !is_at(p,"}") { kids.push(spec(mut p)?) }
+        expect(mut p,"}")?
+        return make(mut p,.ModuleSignature,st,move kids)
+    }
+    if is_at(p,"(") {
+        if kind_at(p,p.pos+1) == .Identifier && text_at(p,p.pos+2) == ":" { return mod_param(mut p)? }
+        bump(mut p)
+        let t = mod_type(mut p)?
+        expect(mut p,")")?
+        return make(mut p,.Group,st,[t])
+    }
+    qname(mut p,.ModuleName)?
+}
+fn mod_type(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    let lhs = mod_type_atom(mut p)?
+    while eat(mut p,"with") {
+        let kids: Vec<u64> = [lhs,qname(mut p,.TypeName)?]
+        let tp = type_params(mut p)?
+        for t in tp { kids.push(t) }
+        expect(mut p,"=")?
+        kids.push(type_expr(mut p)?)
+        lhs = make(mut p,.ModuleRefinement,st,move kids)
+    }
+    if eat(mut p,"->") {
+        let rhs = mod_type(mut p)?
+        lhs = make(mut p,.ModuleArrow,st,[lhs,rhs])
+    }
+    if p.nodes[lhs].kind == .ModuleParameter { fail error(p,"named module parameter requires arrow") }
+    lhs
+}
+fn mod_atom(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    if eat(mut p,"(") {
+        let x = mod_expr(mut p)?
+        expect(mut p,")")?
+        return make(mut p,.Group,st,[x])
+    }
+    if eat(mut p,"{") {
+        let kids: Vec<u64> = []
+        while !is_at(p,"}") { kids.push(declaration(mut p)?) }
+        expect(mut p,"}")?
+        return make(mut p,.ModuleBody,st,move kids)
+    }
+    qname(mut p,.ModuleName)?
+}
+fn mod_expr(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    let lhs: u64 = if eat(mut p,"\\") {
+        let kids: Vec<u64> = [mod_param(mut p)?]
+        if eat(mut p,":") {
+            if eat(mut p,"(") {
+                kids.push(mod_type(mut p)?)
+                expect(mut p,")")?
+            } else { kids.push(qname(mut p,.ModuleName)?) }
+        }
+        expect(mut p,"->")?
+        kids.push(mod_expr(mut p)?)
+        make(mut p,.ModuleLambda,st,move kids)
+    } else if eat(mut p,"import") {
+        if kind(p) != .String { fail error(p,"expected import path") }
+        let path = leaf(mut p,.Literal)
+        make(mut p,.Import,st,[path])
+    } else {
+        let a = mod_atom(mut p)?
+        while kind(p) == .Identifier || is_at(p,"(") || is_at(p,"{") {
+            let b = mod_atom(mut p)?
+            a = make(mut p,.ModuleApply,st,[a,b])
+        }
+        a
+    }
+    while eat(mut p,":") {
+        let t = mod_type(mut p)?
+        lhs = make(mut p,.ModuleAscription,st,[lhs,t])
+    }
+    lhs
+}
+
+fn value_dec(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    let k: bloodthark.syntax.Kind = if eat(mut p,"entry") { .Entry } else { bump(mut p); .Declaration }
+    let kids: Vec<u64> = []
+    if !pat_start(p) { fail error(p,"expected binding name or infix parameter") }
+    let first = pat_atom(mut p)?
+    if op_index(p) < p.tokens.len() && !is_at(p,"=") && !is_at(p,":") {
+        if k == .Entry { fail error(p,"infix entry binding") }
+        let op = binding_operator(mut p)?
+        let second = pat_atom(mut p)?
+        kids.push(op)
+        kids.push(first)
+        kids.push(second)
+    } else {
+        if p.nodes[first].kind != .PatternName { fail error(p,"top-level binding must be a name or operator") }
+        kids.push(first)
+        let tp = type_params(mut p)?
+        for t in tp { kids.push(t) }
+        while pat_start(p) { kids.push(pat_atom(mut p)?) }
+    }
+    if eat(mut p,":") { kids.push(type_expr(mut p)?) }
+    expect(mut p,"=")?
+    kids.push(expr(mut p,0,false)?)
+    make(mut p,k,st,move kids)
+}
+fn declaration(mut p: Parser) -> u64 fails { bloodthark.syntax.SyntaxError } {
+    let st = p.pos
+    if kind(p) == .Doc {
+        let d = leaf(mut p,.Doc)
+        if kind(p) == .Doc { fail error(p,"expected declaration after documentation") }
+        let n = declaration(mut p)?
+        return make(mut p,.Doc,st,[d,n])
+    }
+    if is_at(p,"#[") {
+        let a = attribute(mut p)?
+        let d = declaration(mut p)?
+        return make(mut p,.Attribute,st,[a,d])
+    }
+    if is_at(p,"def") || is_at(p,"let") || is_at(p,"entry") { return value_dec(mut p)? }
+    if eat(mut p,"type") {
+        if is_at(p,"~") || is_at(p,"^") { bump(mut p) }
+        let kids: Vec<u64> = [name(mut p)?]
+        let tp = type_params(mut p)?
+        for t in tp { kids.push(t) }
+        expect(mut p,"=")?
+        kids.push(type_expr(mut p)?)
+        return make(mut p,.TypeDeclaration,st,move kids)
+    }
+    if eat(mut p,"module") {
+        if eat(mut p,"type") {
+            let n = name(mut p)?
+            expect(mut p,"=")?
+            let t = mod_type(mut p)?
+            return make(mut p,.ModuleTypeDeclaration,st,[n,t])
+        }
+        let kids: Vec<u64> = [name(mut p)?]
+        while is_at(p,"(") { kids.push(mod_param(mut p)?) }
+        if eat(mut p,":") { kids.push(mod_type(mut p)?) }
+        expect(mut p,"=")?
+        kids.push(mod_expr(mut p)?)
+        return make(mut p,.ModuleDeclaration,st,move kids)
+    }
+    if eat(mut p,"import") {
+        if kind(p) != .String { fail error(p,"expected import path") }
+        let n = leaf(mut p,.Literal)
+        return make(mut p,.Import,st,[n])
+    }
+    if eat(mut p,"open") {
+        let m = mod_expr(mut p)?
+        return make(mut p,.Open,st,[m])
+    }
+    if eat(mut p,"local") {
+        let d = declaration(mut p)?
+        return make(mut p,.Local,st,[d])
+    }
+    fail error(p,"expected declaration")
+}
+
+@derive(Copy)
+pub enum Mode { Program, Expression, Type, Module, Declaration }
+
+pub fn parse_named(src: str, filename: str, mode: Mode) -> bloodthark.syntax.Tree fails { bloodthark.syntax.SyntaxError } {
+    let l = bloodthark.lexer.lex(src)?
+    let p = Parser { tokens: move l.tokens, nodes: [] }
+    let root = match mode {
+        .Program => {
+            let kids: Vec<u64> = []
+            if kind(p) == .Doc {
+                kids.push(leaf(mut p,.Doc))
+                if done(p) { fail error(p,"expected declaration after documentation") }
+            }
+            while !done(p) { kids.push(declaration(mut p)?) }
+            make(mut p,.Program,0,move kids)
+        },
+        .Expression => expr(mut p,0,false)?,
+        .Type => type_expr(mut p)?,
+        .Module => mod_expr(mut p)?,
+        .Declaration => declaration(mut p)?
+    }
+    if !done(p) { fail error(p,"unexpected trailing input") }
+    bloodthark.syntax.Tree { filename: filename.clone(), tokens: move p.tokens, nodes: move p.nodes, comments: move l.comments, root }
+}
+pub fn parse_as(src: str, mode: Mode) -> bloodthark.syntax.Tree fails { bloodthark.syntax.SyntaxError } { parse_named(src,"",mode)? }
+pub fn parse(src: str) -> bloodthark.syntax.Tree fails { bloodthark.syntax.SyntaxError } { parse_as(src,.Program)? }
+pub fn parse_expression(src: str) -> bloodthark.syntax.Tree fails { bloodthark.syntax.SyntaxError } { parse_as(src,.Expression)? }
+pub fn parse_type(src: str) -> bloodthark.syntax.Tree fails { bloodthark.syntax.SyntaxError } { parse_as(src,.Type)? }

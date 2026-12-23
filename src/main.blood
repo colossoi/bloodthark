@@ -1,0 +1,42 @@
+namespace bloodthark
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    let files: Vec<str> = []
+    let mode: bloodthark.parser.Mode = .Program
+    let dump = false
+    for arg in args {
+        match arg {
+            "--ast" => dump = true,
+            "--expr" => mode = .Expression,
+            "--type" => mode = .Type,
+            "--module" => mode = .Module,
+            "--decl" => mode = .Declaration,
+            _ => files.push(arg.clone())
+        }
+    }
+    if files.is_empty() {
+        std.sys.Stdio.eprintln("usage: bloodthark [--ast] [--expr|--type|--module|--decl] FILE ...")
+        return 2
+    }
+    let failed: u64 = 0
+    for file in files {
+        try {
+            let src = std.sys.Fs.read_text(file)?
+            let tree = bloodthark.parser.parse_named(src,file,mode)?
+            let ast = bloodthark.lower_ast.lower(tree,mode)
+            if dump { std.sys.Stdio.write_out("${bloodthark.ast_show.show(ast)}\n")? }
+            else { std.sys.Stdio.write_out("OK $file ${ast.nodes.len()}\n")? }
+        } catch {
+            bloodthark.syntax.SyntaxError { offset, message } => {
+                std.sys.Stdio.eprintln("ERROR $file:$offset: $message")
+                failed += 1
+            },
+            std.sys.IoError { .. } | std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("ERROR $file: unable to read source")
+                failed += 1
+            }
+        }
+    }
+    if failed == 0 { 0 } else { 1 }
+}

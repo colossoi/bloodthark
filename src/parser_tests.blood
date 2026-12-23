@@ -1,0 +1,120 @@
+namespace bloodthark.parser_tests
+
+// Fixture excerpts: Futhark v0.30.1, ISC license, DIKU; upstream license in vendor/futhark/LICENSE.
+// Fixtures are full source files copied from the vendored test corpus.
+
+test "parse operator/section1.fut" {
+    let src = "-- Operator section as argument to map2 library function.\n-- ==\n-- input { [4,2,1] [5,6,3] } output { [9,8,4] }\n\ndef main (xs: []i32) (ys: []i32) = map2 (+) xs ys\n"
+    let t = bloodthark.parser.parse(src)?
+    assert t.nodes[t.root].kind == .Program
+    assert t.nodes[t.root].children.len() > 0
+}
+
+test "parse operator/section2.fut" {
+    let src = "-- Backticked operator sections work.\n-- ==\n-- input { 5 3 } output { 2 2 -2 }\n\ndef minus (x: i32) (y: i32) = x - y\n\ndef main (x: i32) (y: i32) =\n  ( (`minus`) x y\n  , (x `minus`) y\n  , (`minus` x) y\n  )\n"
+    let t = bloodthark.parser.parse(src)?
+    assert t.nodes[t.root].kind == .Program
+    assert t.nodes[t.root].children.len() > 0
+}
+
+test "parse operator/section6.fut" {
+    let src = "-- Test that parameter names are not lost in sections.\n\ndef flipreplicate x n = replicate n x\n\ndef main n (x: i32) = (x `flipreplicate`) n\n"
+    let t = bloodthark.parser.parse(src)?
+    assert t.nodes[t.root].kind == .Program
+    assert t.nodes[t.root].children.len() > 0
+}
+
+test "parse modules/functor13.fut" {
+    let src = "-- Complex multiple applications of a parametric module must work.\n--\n-- ==\n-- input { 1 } output { 9 }\n\nmodule type mt = {\n  val f : i32 -> i32\n}\n\nmodule pm1 (R: mt) : {val g : i32 -> i32} = {\n  def helper (x: i32) = R.f (R.f x)\n  def g (x: i32) : i32 = helper x\n}\n\nmodule pm2 (R: mt) = {\n  module tmp = pm1 (R)\n  def h (x: i32) : i32 = tmp.g (tmp.g x)\n}\n\nmodule m1 = {def f (x: i32) = x + 1}\n\nmodule m2 = pm2 (m1)\nmodule m3 = pm2 (m1)\n\ndef main (x: i32) = m2.h (m3.h x)\n"
+    let t = bloodthark.parser.parse(src)?
+    assert t.nodes[t.root].kind == .Program
+    assert t.nodes[t.root].children.len() > 0
+}
+
+test "parse modules/with0.fut" {
+    let src = "-- Does 'with' work?\n-- ==\n-- input { 2 } output { 42 }\n\nmodule type constant = {type t val x : t}\n\nmodule intconstant : (constant with t = i32) = {\n  type t = i32\n  def x = 40\n}\n\ndef main (y: i32) = intconstant.x + y\n"
+    let t = bloodthark.parser.parse(src)?
+    assert t.nodes[t.root].kind == .Program
+    assert t.nodes[t.root].children.len() > 0
+}
+
+test "parse modules/local_open0.fut" {
+    let src = "-- Does local open work at all?\n-- ==\n-- input { 1 } output { 6 }\n\nmodule m = {\n  def x = 2\n  def y = 3\n}\n\ndef main (x: i32) = x + m.(x + y)\n"
+    let t = bloodthark.parser.parse(src)?
+    assert t.nodes[t.root].kind == .Program
+    assert t.nodes[t.root].children.len() > 0
+}
+
+test "parse range0.fut" {
+    let src = "-- Basic ranges.\n-- ==\n-- entry: test0\n-- input { 0 5 } output { [0i32, 1i32, 2i32, 3i32, 4i32, 5i32] }\n-- input { 1 5 } output { [1i32, 2i32, 3i32, 4i32, 5i32] }\n-- input { 5 1 } error: 5...1\n-- input { 5 0 } error: 5...0\n\n-- ==\n-- entry: test1\n-- input { 0 5 } output { [0i32, 1i32, 2i32, 3i32, 4i32] }\n-- input { 1 5 } output { [1i32, 2i32, 3i32, 4i32] }\n-- input { 5 1 } error: 5..<1\n-- input { 5 0 } error: 5..<0\n\n-- ==\n-- entry: test2\n-- input { 0 5 } error: 0..>5\n-- input { 1 5 } error: 1..>5\n-- input { 5 1 } output { [5i32, 4i32, 3i32, 2i32] }\n-- input { 5 0 } output { [5i32, 4i32, 3i32, 2i32, 1i32] }\n\n-- ==\n-- entry: test3\n-- input { 0 1 5 } output { [0i32, 1i32, 2i32, 3i32, 4i32, 5i32] }\n-- input { 1 0 5 } error: 1..0...5\n-- input { 5 4 1 } output { [5i32, 4i32, 3i32, 2i32, 1i32] }\n-- input { 5 0 0 } output { [5i32, 0i32] }\n-- input { 0 2 5 } output { [0i32, 2i32, 4i32] }\n-- input { 1 1 5 } error: 1..1...5\n-- input { 1 0 1 } output { [1i32] }\n-- input { 1 2 1 } output { [1i32] }\n\n-- ==\n-- entry: test4\n-- input { 0 1 5 } output { [0i32, 1i32, 2i32, 3i32, 4i32] }\n-- input { 1 0 5 } error: 1..0..<5\n-- input { 5 4 1 } error: 5..4..<1\n-- input { 5 0 0 } error: 5..0..<0\n-- input { 0 2 5 } output { [0i32, 2i32, 4i32] }\n\n-- ==\n-- entry: test5\n-- input { 0 1 5 } error: 0..1..>5\n-- input { 1 0 5 } error: 1..0..>5\n-- input { 5 4 1 } output { [5i32, 4i32, 3i32, 2i32] }\n-- input { 5 0 0 } output { [5i32] }\n-- input { 0 2 5 } error: 0..2..>5\n\nentry test0 (start: i32) (end: i32) = start...end\nentry test1 (start: i32) (end: i32) = start..<end\nentry test2 (start: i32) (end: i32) = start..>end\nentry test3 (start: i32) (step: i32) (end: i32) = start..step...end\nentry test4 (start: i32) (step: i32) (end: i32) = start..step..<end\nentry test5 (start: i32) (step: i32) (end: i32) = start..step..>end\n"
+    let t = bloodthark.parser.parse(src)?
+    assert t.nodes[t.root].kind == .Program
+    assert t.nodes[t.root].children.len() > 0
+}
+
+test "parse slice1.fut" {
+    let src = "-- Slicing a multidimensional array across the outer dimension.\n--\n-- ==\n-- input { [[1,2,3],[4,5,6]] 1 3 }\n-- output { [[2,3],[5,6]] }\n-- input { [[1,2,3],[4,5,6]] 0 3 }\n-- output { [[1,2,3],[4,5,6]] }\n-- input { [[1,2,3],[4,5,6]] 1 1 }\n-- output { empty([2][0]i32) }\n-- input { [[1,2,3],[4,5,6]] 1 0 }\n-- error: Index \\[0:2, 1:0\\] out of bounds for array of shape \\[2\\]\\[3\\].\n\ndef main [n] [m] (as: [n][m]i32) (i: i32) (j: i32) : [n][]i32 =\n  as[0:n, i64.i32 i:i64.i32 j]\n"
+    let t = bloodthark.parser.parse(src)?
+    assert t.nodes[t.root].kind == .Program
+    assert t.nodes[t.root].children.len() > 0
+}
+
+test "parse closedform_loop.fut" {
+    let src = "-- ==\n-- structure { Screma 1 }\n-- structure gpu { SegRed 1 }\n\nentry main n = f32.sum (replicate n (1 / f32.i64 n))\n"
+    let t = bloodthark.parser.parse(src)?
+    assert t.nodes[t.root].kind == .Program
+    assert t.nodes[t.root].children.len() > 0
+}
+
+test "parse enums/enum1.fut" {
+    let src = "-- Matches on nested tuples 1.\n-- ==\n-- input { }\n-- output { 3 }\n\ndef main : i32 =\n  match ((3, (1, 10)), 2)\n  case (_, 3) -> 1\n  case ((4, _), 2) -> 2\n  case ((3, (_, 10)), _) -> 3\n  case (_, _) -> 4\n"
+    let t = bloodthark.parser.parse(src)?
+    assert t.nodes[t.root].kind == .Program
+    assert t.nodes[t.root].children.len() > 0
+}
+
+test "reject enums/enum19.fut" {
+    let src = "-- Matches must have at least one case.\n-- ==\n-- error:\n\ndef x = match 5\n"
+    let r = try bloodthark.parser.parse(src)
+    assert r.is_err()
+}
+
+test "reject enums/enum8.fut" {
+    let src = "-- Invalid constructor format.\n-- ==\n-- error: Unexpected token: 'bar'\n\ntype foo = #foo | bar\n"
+    let r = try bloodthark.parser.parse(src)
+    assert r.is_err()
+}
+
+test "reject errors/missing-in.fut" {
+    let src = "-- ==\n-- error: Unexpected end of file\n\ndef main (x:i32): f32 =\n  let f_ = map f (1..<x)\n  let k_ = kura f_ 1f32 0.1f32\n\n  reduce (+) 0.0f32 k_\n"
+    let r = try bloodthark.parser.parse(src)
+    assert r.is_err()
+}
+
+test "reject issue1492.fut" {
+    let src = "-- ==\n-- error: Unexpected \"def\"\n\ndef f x =\n  let x' = x + 2\n\ndef g x =\n  let x' = x * 2\n  in x\n"
+    let r = try bloodthark.parser.parse(src)
+    assert r.is_err()
+}
+
+test "reject prefix_error.fut" {
+    let src = "-- ==\n-- error: cannot be used as infix\n\ndef x ! y = x + y\n"
+    let r = try bloodthark.parser.parse(src)
+    assert r.is_err()
+}
+
+test "operator precedence" {
+    let t = bloodthark.parser.parse_expression("1 + 2 * 3")?
+    let root = t.nodes[t.root]
+    assert root.kind == .Binary
+    assert t.nodes[root.children[2]].kind == .Binary
+    assert t.tokens[t.nodes[root.children[1]].first_token].text == "+"
+    assert root.span.end == 9
+}
+
+test "array indexing requires adjacency" {
+    let a = bloodthark.parser.parse_expression("f[0]")?
+    let b = bloodthark.parser.parse_expression("f [0]")?
+    assert a.nodes[a.root].kind == .Index
+    assert b.nodes[b.root].kind == .Apply
+}
